@@ -212,6 +212,20 @@ function bindDynamicEvents(root) {
   if (fMonth) fMonth.addEventListener('change', (e) => { ctx.filters.monthOnly = e.target.checked; renderCurrentTab(); });
 
   // Wallets
+  root.querySelectorAll('[data-toggle-wallet-total]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const w = ctx.state.wallets.find((x) => x.id === el.dataset.toggleWalletTotal);
+      if (!w) return;
+      w.excludeFromTotal = !w.excludeFromTotal;
+      await db.put('wallets', w);
+      showToast(
+        w.excludeFromTotal
+          ? `تم إخفاء رصيد «${w.name}» من إجمالي الرئيسية 🙈`
+          : `تم ضم رصيد «${w.name}» إلى إجمالي الرئيسية 👁️`
+      );
+      await refresh();
+    });
+  });
   root.querySelectorAll('[data-edit-wallet]').forEach((el) => {
     el.addEventListener('click', () => {
       const w = ctx.state.wallets.find((x) => x.id === el.dataset.editWallet);
@@ -391,9 +405,23 @@ function bindDynamicEvents(root) {
       if (file) await handleSettingsRestore(file, refresh);
     });
   }
+  root.querySelectorAll('[data-edit-cat]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const cat = ctx.state.categories.find((c) => c.id === el.dataset.editCat);
+      if (cat) openCategoryModal(ctx, cat);
+    });
+  });
   root.querySelectorAll('[data-del-cat]').forEach((el) => {
     el.addEventListener('click', async () => {
-      await db.delete('categories', el.dataset.delCat);
+      const cat = ctx.state.categories.find((c) => c.id === el.dataset.delCat);
+      if (!cat) return;
+      const sameTypeCount = ctx.state.categories.filter((c) => c.type === cat.type).length;
+      if (sameTypeCount <= 1) {
+        showToast('يجب أن يبقى تصنيف واحد على الأقل من هذا النوع');
+        return;
+      }
+      if (!confirm(`هل تريد حذف التصنيف «${cat.name}»؟`)) return;
+      await db.delete('categories', cat.id);
       showToast('تم حذف التصنيف');
       await refresh();
     });
@@ -406,7 +434,7 @@ function bindDynamicEvents(root) {
       if (act === 'add-wallet') openWalletModal(ctx);
       else if (act === 'add-budget') openBudgetModal(ctx);
       else if (act === 'add-contact') openContactModal(ctx);
-      else if (act === 'add-debt') openDebtModal(ctx);
+      else if (act === 'add-debt') openTransactionModal(ctx, 'debt');
       else if (act === 'add-goal') openGoalModal(ctx);
       else if (act === 'add-recurring') openRecurringModal(ctx);
       else if (act === 'add-category') openCategoryModal(ctx);

@@ -182,9 +182,10 @@ export function renderDashboard(ctx) {
   const balances = computeWalletBalances(state);
   const analytics = computeSmartAnalytics(state, selectedMonth);
 
-  // Sum balances by currency
+  // Sum balances by currency (excluding wallets marked excludeFromTotal)
+  const includedWallets = state.wallets.filter((w) => !w.excludeFromTotal);
   const byCurrency = new Map();
-  for (const w of state.wallets) {
+  for (const w of includedWallets) {
     const b = balances.get(w.id) || 0;
     byCurrency.set(w.currency, (byCurrency.get(w.currency) || 0) + b);
   }
@@ -193,6 +194,10 @@ export function renderDashboard(ctx) {
     .filter(([c]) => c !== currency)
     .map(([c, val]) => `<span class="badge" style="background:rgba(255,255,255,0.2);color:#fff">${formatMoney(val, c, hide)}</span>`)
     .join(' ');
+  const walletCountLabel =
+    includedWallets.length === state.wallets.length
+      ? `${state.wallets.length} محافظ`
+      : `${includedWallets.length} من ${state.wallets.length} محافظ`;
 
   const recentTx = state.transactions.slice(0, 6);
   const activeGoals = state.goals.slice(0, 3);
@@ -202,15 +207,10 @@ export function renderDashboard(ctx) {
       <section class="hero-card">
         <div class="hero-top">
           <div>
-            <div class="hero-label">إجمالي الرصيد (${state.wallets.length} محافظ)</div>
+            <div class="hero-label">إجمالي الرصيد (${walletCountLabel})</div>
             <div class="hero-balance">${formatMoney(primaryTotal, currency, hide)}</div>
             ${otherCurrenciesHtml ? `<div style="margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap">${otherCurrenciesHtml}</div>` : ''}
           </div>
-          ${
-            state.transactions.length === 0
-              ? `<button class="hero-btn" data-action="seed-demo">✨ تحميل بيانات تجريبية</button>`
-              : ''
-          }
         </div>
         <div class="hero-actions">
           <button class="hero-btn" data-open-tx="expense">➖ مصروف جديد</button>
@@ -450,14 +450,18 @@ export function renderWallets(ctx) {
                 <div class="wallet-card-top">
                   <div>
                     <div style="font-size:13px;opacity:0.85">${typeName}</div>
-                    <div style="font-size:18px;font-weight:800">${w.icon || '👛'} ${escapeHtml(w.name)}</div>
+                    <div style="font-size:18px;font-weight:800">${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)}</div>
                   </div>
-                  <span class="badge" style="background:rgba(255,255,255,0.2);color:#fff">${w.currency}</span>
+                  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+                    <span class="badge" style="background:rgba(255,255,255,0.2);color:#fff">${escapeHtml(w.currency)}</span>
+                    ${w.excludeFromTotal ? `<span class="badge" style="background:rgba(15,23,42,0.55);color:#fde68a">🙈 مستبعدة من الإجمالي</span>` : ''}
+                  </div>
                 </div>
                 <div class="wallet-bal">${formatMoney(bal, w.currency, hide)}</div>
-                <div class="wallet-actions">
-                  <button class="wallet-btn" data-edit-wallet="${w.id}">✏️ تعديل</button>
-                  <button class="wallet-btn" data-del-wallet="${w.id}">🗑️ حذف</button>
+                <div class="wallet-actions" style="flex-wrap:wrap">
+                  <button class="wallet-btn" data-toggle-wallet-total="${escapeHtml(w.id)}" title="${w.excludeFromTotal ? 'إظهار رصيدها في إجمالي الرئيسية' : 'إخفاء رصيدها من إجمالي الرئيسية'}">${w.excludeFromTotal ? '👁️ ضمّ للإجمالي' : '🙈 إخفاء من الإجمالي'}</button>
+                  <button class="wallet-btn" data-edit-wallet="${escapeHtml(w.id)}">✏️ تعديل</button>
+                  <button class="wallet-btn" data-del-wallet="${escapeHtml(w.id)}">🗑️ حذف</button>
                 </div>
               </div>`;
           })
@@ -1195,7 +1199,8 @@ export function renderSettings(ctx) {
               <span class="badge" style="background:${c.color}22;color:var(--text);border:1px solid ${c.color}55;padding:6px 10px;font-size:13px;gap:6px">
                 ${escapeHtml(c.icon)} ${escapeHtml(c.name)}
                 <small class="muted">(${c.type === 'income' ? 'دخل' : 'مصروف'})</small>
-                ${!c.id.startsWith('exp_') && !c.id.startsWith('inc_') ? `<button style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${c.id}">✕</button>` : ''}
+                <button style="border:none;background:none;cursor:pointer;color:var(--text-muted);padding:0 3px;font-size:12px" data-edit-cat="${escapeHtml(c.id)}" title="تعديل التصنيف">✏️</button>
+                <button style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${escapeHtml(c.id)}" title="حذف التصنيف">✕</button>
               </span>`
             )
             .join('')}
@@ -1207,12 +1212,13 @@ export function renderSettings(ctx) {
 
 /* ==================== MODALS ==================== */
 
-export function openTransactionModal(ctx, initialType = 'expense', editTx = null) {
+export function openTransactionModal(ctx, initialType = 'expense', editTx = null, opts = {}) {
   const { state, refresh } = ctx;
   let currentType = editTx ? editTx.type : initialType;
   let receiptDataUrl = editTx?.receiptImage || '';
   const contacts = state.contacts || [];
-  const defaultDebtDir = editTx?.debtDirection || 'lend';
+  const defaultDebtDir = editTx?.debtDirection || opts.debtDirection || 'lend';
+  const defaultContactId = editTx?.contactId || opts.contactId || contacts[0]?.id || '';
 
   const buildCategoryOptions = (type) =>
     state.categories
@@ -1261,7 +1267,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
             <button type="button" class="btn btn-soft btn-sm" id="tx-toggle-quick-contact">+ جهة اتصال جديدة</button>
           </div>
           <select class="select" id="tx-debt-contact">
-            ${buildContactOptions(contacts, editTx?.contactId || contacts[0]?.id || '')}
+            ${buildContactOptions(contacts, defaultContactId)}
           </select>
         </div>
 
@@ -1510,6 +1516,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         closeModal();
         showToast(editTx ? 'تم تحديث معاملة الدين والدفتر بنجاح 🤝' : 'تم تسجيل الدين وربطه بكشف الحساب 🤝');
         await refresh();
+        if (opts.onAfterSave) opts.onAfterSave(contact.id);
         return;
       }
 
@@ -1572,6 +1579,12 @@ export function openWalletModal(ctx, editWallet = null) {
           <input type="color" class="input" style="height:42px;padding:4px" id="w-color" value="${editWallet?.color || '#10b981'}" />
         </div>
       </div>
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="w-exclude-total" ${editWallet?.excludeFromTotal ? 'checked' : ''} />
+          <span>🙈 استبعاد رصيد هذه المحفظة من «إجمالي الرصيد» في الشاشة الرئيسية</span>
+        </label>
+      </div>
       <button type="submit" class="btn btn-primary btn-full">${editWallet ? 'حفظ التعديلات' : 'إضافة المحفظة'}</button>
     </form>
   `;
@@ -1588,6 +1601,7 @@ export function openWalletModal(ctx, editWallet = null) {
         currency: body.querySelector('#w-currency').value,
         initialBalance: Number(body.querySelector('#w-bal').value) || 0,
         color: body.querySelector('#w-color').value,
+        excludeFromTotal: body.querySelector('#w-exclude-total').checked,
         createdAt: editWallet?.createdAt || new Date().toISOString()
       };
       await db.put('wallets', item);
@@ -2086,10 +2100,11 @@ export function openContactStatementModal(ctx, contactId) {
         </div>
       </div>
 
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn btn-primary btn-sm" id="stmt-add-gave">+ أعطيته مبلغ</button>
-        <button type="button" class="btn btn-danger btn-sm" id="stmt-add-took">+ أخذت منه مبلغ</button>
-        <button type="button" class="btn btn-soft btn-sm" id="stmt-add-pay">💵 تسجيل سداد</button>
+      <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:8px">
+        <button type="button" class="btn btn-primary btn-sm" id="stmt-add-lend">➖ أقرضت / أعطيت (لي)</button>
+        <button type="button" class="btn btn-danger btn-sm" id="stmt-add-borrow">➕ استلفت / أخذت (عليّ)</button>
+        <button type="button" class="btn btn-soft btn-sm" id="stmt-add-repay-in">💵 استلمت سداد منه</button>
+        <button type="button" class="btn btn-outline btn-sm" id="stmt-add-repay-out">💸 سددت له دين</button>
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2170,16 +2185,36 @@ export function openContactStatementModal(ctx, contactId) {
       await refresh();
     });
 
-    body.querySelector('#stmt-add-gave').addEventListener('click', () => {
-      openDebtModal(ctx, contact.id, 'owed_to_me', reopen);
+    body.querySelector('#stmt-add-lend').addEventListener('click', () => {
+      openTransactionModal(ctx, 'debt', null, {
+        contactId: contact.id,
+        debtDirection: 'lend',
+        onAfterSave: reopen
+      });
     });
 
-    body.querySelector('#stmt-add-took').addEventListener('click', () => {
-      openDebtModal(ctx, contact.id, 'i_owe', reopen);
+    body.querySelector('#stmt-add-borrow').addEventListener('click', () => {
+      openTransactionModal(ctx, 'debt', null, {
+        contactId: contact.id,
+        debtDirection: 'borrow',
+        onAfterSave: reopen
+      });
     });
 
-    body.querySelector('#stmt-add-pay').addEventListener('click', () => {
-      openContactPaymentModal(ctx, contact.id, reopen);
+    body.querySelector('#stmt-add-repay-in').addEventListener('click', () => {
+      openTransactionModal(ctx, 'debt', null, {
+        contactId: contact.id,
+        debtDirection: 'repay_in',
+        onAfterSave: reopen
+      });
+    });
+
+    body.querySelector('#stmt-add-repay-out').addEventListener('click', () => {
+      openTransactionModal(ctx, 'debt', null, {
+        contactId: contact.id,
+        debtDirection: 'repay_out',
+        onAfterSave: reopen
+      });
     });
 
     body.querySelector('#stmt-wa-share').addEventListener('click', () => {
@@ -2199,7 +2234,7 @@ export function openContactStatementModal(ctx, contactId) {
     body.querySelectorAll('[data-stmt-edit-tx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tx = (ctx.state.transactions || []).find((t) => t.id === btn.dataset.stmtEditTx);
-        if (tx) openTransactionModal(ctx, 'debt', tx);
+        if (tx) openTransactionModal(ctx, 'debt', tx, { onAfterSave: reopen });
       });
     });
 
@@ -2430,46 +2465,46 @@ export function openRecurringModal(ctx) {
   });
 }
 
-export function openCategoryModal(ctx) {
+export function openCategoryModal(ctx, editCat = null) {
   const { refresh } = ctx;
   const html = `
     <form id="cat-form">
       <div class="form-group">
         <label class="form-label">اسم التصنيف *</label>
-        <input required class="input" id="c-name" placeholder="مثلاً: حيوانات أليفة، كتب..." />
+        <input required class="input" id="c-name" placeholder="مثلاً: حيوانات أليفة، كتب..." value="${escapeHtml(editCat?.name || '')}" />
       </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">النوع</label>
           <select class="select" id="c-type">
-            <option value="expense">مصروف</option>
-            <option value="income">دخل</option>
+            <option value="expense" ${(editCat?.type || 'expense') === 'expense' ? 'selected' : ''}>مصروف</option>
+            <option value="income" ${editCat?.type === 'income' ? 'selected' : ''}>دخل</option>
           </select>
         </div>
         <div class="form-group">
           <label class="form-label">الأيقونة (إيموجي)</label>
-          <input class="input" id="c-icon" value="🏷️" />
+          <input class="input" id="c-icon" value="${escapeHtml(editCat?.icon || '🏷️')}" />
         </div>
       </div>
       <div class="form-group">
         <label class="form-label">اللون</label>
-        <input type="color" class="input" style="height:42px;padding:4px" id="c-color" value="#6366f1" />
+        <input type="color" class="input" style="height:42px;padding:4px" id="c-color" value="${escapeHtml(editCat?.color || '#6366f1')}" />
       </div>
-      <button type="submit" class="btn btn-primary btn-full">إضافة التصنيف</button>
+      <button type="submit" class="btn btn-primary btn-full">${editCat ? 'حفظ التعديلات' : 'إضافة التصنيف'}</button>
     </form>
   `;
-  openModal('تصنيف مخصص جديد', html, (body) => {
+  openModal(editCat ? 'تعديل التصنيف' : 'تصنيف مخصص جديد', html, (body) => {
     body.querySelector('#cat-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       await db.put('categories', {
-        id: uid('cat'),
+        id: editCat ? editCat.id : uid('cat'),
         name: body.querySelector('#c-name').value.trim(),
         type: body.querySelector('#c-type').value,
         icon: body.querySelector('#c-icon').value.trim() || '🏷️',
         color: body.querySelector('#c-color').value
       });
       closeModal();
-      showToast('تمت إضافة التصنيف');
+      showToast(editCat ? 'تم تحديث التصنيف' : 'تمت إضافة التصنيف');
       await refresh();
     });
   });
