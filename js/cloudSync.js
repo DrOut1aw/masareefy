@@ -14,6 +14,7 @@ const SYNC_STORES = [
   'categories',
   'transactions',
   'budgets',
+  'contacts',
   'debts',
   'recurring',
   'goals',

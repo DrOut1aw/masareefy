@@ -507,25 +507,174 @@ export function renderBudgets(ctx) {
   `;
 }
 
+export function computeContactLedger(contact, state) {
+  const debts = (state.debts || []).filter((d) => d.contactId === contact.id);
+  const today = todayISO();
+
+  let owedToMeTotal = 0;
+  let owedToMeRemaining = 0;
+  let iOweTotal = 0;
+  let iOweRemaining = 0;
+  let overdueCount = 0;
+  const entries = [];
+
+  for (const d of debts) {
+    const total = Number(d.totalAmount) || 0;
+    const paid = Number(d.paidAmount) || 0;
+    const rem = Math.max(0, total - paid);
+
+    if (d.type === 'owed_to_me') {
+      owedToMeTotal += total;
+      owedToMeRemaining += rem;
+    } else {
+      iOweTotal += total;
+      iOweRemaining += rem;
+    }
+
+    if (d.status !== 'settled' && rem > 0 && d.dueDate && d.dueDate < today) {
+      overdueCount++;
+    }
+
+    entries.push({
+      date: d.startDate || today,
+      kind: d.type === 'owed_to_me' ? 'gave' : 'took',
+      label: d.type === 'owed_to_me' ? 'أعطيته (لي)' : 'أخذت منه (عليّ)',
+      amount: total,
+      remaining: rem,
+      note: d.note || '',
+      dueDate: d.dueDate || '',
+      debtId: d.id,
+      isPayment: false
+    });
+
+    const payments = Array.isArray(d.payments) ? d.payments : [];
+    let paymentsSum = 0;
+    for (const p of payments) {
+      const pAmt = Number(p.amount) || 0;
+      if (pAmt <= 0) continue;
+      paymentsSum += pAmt;
+      entries.push({
+        date: p.date || d.startDate || today,
+        kind: d.type === 'owed_to_me' ? 'received_payment' : 'paid_payment',
+        label: d.type === 'owed_to_me' ? 'سداد مستلم منه' : 'سداد مدفوع له',
+        amount: pAmt,
+        note: p.note || '',
+        debtId: d.id,
+        isPayment: true
+      });
+    }
+
+    if (paid > paymentsSum + 0.001) {
+      entries.push({
+        date: d.startDate || today,
+        kind: d.type === 'owed_to_me' ? 'received_payment' : 'paid_payment',
+        label: d.type === 'owed_to_me' ? 'سداد مسبق منه' : 'سداد مسبق له',
+        amount: paid - paymentsSum,
+        note: 'مدفوع عند التسجيل',
+        debtId: d.id,
+        isPayment: true
+      });
+    }
+  }
+
+  entries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const net = owedToMeRemaining - iOweRemaining;
+
+  return {
+    debts,
+    entries,
+    owedToMeTotal,
+    owedToMeRemaining,
+    iOweTotal,
+    iOweRemaining,
+    net,
+    overdueCount
+  };
+}
+
+export function formatPhoneForWhatsApp(rawPhone) {
+  if (!rawPhone) return '';
+  let digits = String(rawPhone).replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('01') && digits.length === 11) {
+    digits = '20' + digits.slice(1);
+  }
+  return digits;
+}
+
+export function buildWhatsAppStatementText(contact, ledger, currency) {
+  const lines = [];
+  lines.push(`*ملخص الحساب مع ${contact.name}*`);
+  lines.push(`📅 التاريخ: ${todayISO()}`);
+  lines.push('');
+
+  if (ledger.entries.length === 0) {
+    lines.push('لا توجد عمليات مسجلة حتى الآن.');
+  } else {
+    lines.push('📋 العمليات:');
+    const chronological = [...ledger.entries].reverse();
+    for (const e of chronological) {
+      const notePart = e.note ? ` — ${e.note}` : '';
+      lines.push(`• ${e.date} | ${e.label} | ${formatMoney(e.amount, currency)}${notePart}`);
+    }
+  }
+
+  lines.push('');
+  lines.push('📊 الإجماليات:');
+  lines.push(`• إجمالي «لي» المتبقي: ${formatMoney(ledger.owedToMeRemaining, currency)}`);
+  lines.push(`• إجمالي «عليّ» المتبقي: ${formatMoney(ledger.iOweRemaining, currency)}`);
+
+  if (ledger.net > 0) {
+    lines.push(`✅ الصافي المتبقي: لك عنده ${formatMoney(ledger.net, currency)}`);
+  } else if (ledger.net < 0) {
+    lines.push(`📌 الصافي المتبقي: عليك له ${formatMoney(Math.abs(ledger.net), currency)}`);
+  } else {
+    lines.push('✅ الصافي المتبقي: الحساب خالص / مسدد');
+  }
+
+  lines.push('');
+  lines.push('— تطبيق مصاريفي');
+  return lines.join('\n');
+}
+
+export function openWhatsAppStatement(contact, ledger, currency) {
+  const text = buildWhatsAppStatementText(contact, ledger, currency);
+  const cleanPhone = formatPhoneForWhatsApp(contact.phone);
+  const url = cleanPhone
+    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 export function renderDebts(ctx) {
   const { state, debtTab } = ctx;
   const currency = state.settings.defaultCurrency || 'EGP';
   const hide = !!state.settings.hideBalances;
-  const today = todayISO();
+  const search = (ctx.debtSearch || '').trim().toLowerCase();
 
-  const activeOwedToMe = state.debts
-    .filter((d) => d.type === 'owed_to_me' && d.status !== 'settled')
-    .reduce((s, d) => s + Math.max(0, (d.totalAmount || 0) - (d.paidAmount || 0)), 0);
-  const activeIOwe = state.debts
-    .filter((d) => d.type === 'i_owe' && d.status !== 'settled')
-    .reduce((s, d) => s + Math.max(0, (d.totalAmount || 0) - (d.paidAmount || 0)), 0);
+  const contacts = state.contacts || [];
+  const ledgers = contacts.map((contact) => ({
+    contact,
+    ledger: computeContactLedger(contact, state)
+  }));
 
-  const list = state.debts.filter((d) => {
-    if (debtTab === 'owed_to_me') return d.type === 'owed_to_me' && d.status !== 'settled';
-    if (debtTab === 'i_owe') return d.type === 'i_owe' && d.status !== 'settled';
-    if (debtTab === 'settled') return d.status === 'settled';
+  const totalOwedToMe = ledgers.reduce((sum, x) => sum + (x.ledger.net > 0 ? x.ledger.net : 0), 0);
+  const totalIOwe = ledgers.reduce((sum, x) => sum + (x.ledger.net < 0 ? Math.abs(x.ledger.net) : 0), 0);
+
+  const filtered = ledgers.filter(({ contact, ledger }) => {
+    if (search) {
+      const hay = `${contact.name || ''} ${contact.phone || ''} ${contact.note || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    if (debtTab === 'owed_to_me') return ledger.net > 0;
+    if (debtTab === 'i_owe') return ledger.net < 0;
+    if (debtTab === 'settled') return ledger.net === 0;
     return true;
   });
+
+  // Sort: open balances first (largest absolute net), settled last
+  filtered.sort((a, b) => Math.abs(b.ledger.net) - Math.abs(a.ledger.net));
 
   return `
     <div class="stack">
@@ -533,71 +682,85 @@ export function renderDebts(ctx) {
         <div class="stat-card">
           <div class="stat-icon inc">🤝</div>
           <div>
-            <div class="stat-label">إجمالي ما لك عند الآخرين (متبقي)</div>
-            <div class="stat-value text-inc">${formatMoney(activeOwedToMe, currency, hide)}</div>
+            <div class="stat-label">صافي ما لك عند الآخرين</div>
+            <div class="stat-value text-inc">${formatMoney(totalOwedToMe, currency, hide)}</div>
           </div>
         </div>
         <div class="stat-card">
           <div class="stat-icon exp">📑</div>
           <div>
-            <div class="stat-label">إجمالي ما عليك من ديون وأقساط (متبقي)</div>
-            <div class="stat-value text-exp">${formatMoney(activeIOwe, currency, hide)}</div>
+            <div class="stat-label">صافي ما عليك للآخرين</div>
+            <div class="stat-value text-exp">${formatMoney(totalIOwe, currency, hide)}</div>
           </div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">🤝 سجل الديون والأقساط</h3>
-          <button class="btn btn-primary btn-sm" data-action="add-debt">+ دين / قسط جديد</button>
+          <div>
+            <h3 class="card-title">👥 جهات الاتصال وكشوف الحساب (${contacts.length})</h3>
+            <small class="muted">اضغط على أي شخص لعرض كشف حسابه التفصيلي أو مشاركته عبر واتساب</small>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-soft btn-sm" data-action="add-contact">+ جهة اتصال</button>
+            <button class="btn btn-primary btn-sm" data-action="add-debt">+ عملية / دين جديد</button>
+          </div>
+        </div>
+
+        <div class="filter-bar" style="margin-bottom:12px">
+          <input type="search" id="debt-contact-search" class="input" placeholder="🔍 ابحث بالاسم أو رقم الهاتف..." value="${escapeHtml(ctx.debtSearch || '')}" />
         </div>
 
         <div class="tabs-row">
-          <button class="tab-pill ${debtTab === 'all' ? 'active' : ''}" data-debt-tab="all">الكل</button>
-          <button class="tab-pill ${debtTab === 'owed_to_me' ? 'active' : ''}" data-debt-tab="owed_to_me">لي (مستحقات)</button>
-          <button class="tab-pill ${debtTab === 'i_owe' ? 'active' : ''}" data-debt-tab="i_owe">عليّ (ديون/أقساط)</button>
-          <button class="tab-pill ${debtTab === 'settled' ? 'active' : ''}" data-debt-tab="settled">مسددة</button>
+          <button class="tab-pill ${debtTab === 'all' ? 'active' : ''}" data-debt-tab="all">الكل (${ledgers.length})</button>
+          <button class="tab-pill ${debtTab === 'owed_to_me' ? 'active' : ''}" data-debt-tab="owed_to_me">لك عندهم (${ledgers.filter((x) => x.ledger.net > 0).length})</button>
+          <button class="tab-pill ${debtTab === 'i_owe' ? 'active' : ''}" data-debt-tab="i_owe">عليك لهم (${ledgers.filter((x) => x.ledger.net < 0).length})</button>
+          <button class="tab-pill ${debtTab === 'settled' ? 'active' : ''}" data-debt-tab="settled">الحساب خالص (${ledgers.filter((x) => x.ledger.net === 0).length})</button>
         </div>
 
         ${
-          list.length === 0
-            ? `<div class="empty-state">لا توجد سجلات في هذا القسم.</div>`
+          filtered.length === 0
+            ? `<div class="empty-state">لا توجد جهات اتصال في هذا القسم. اضغط «+ جهة اتصال» أو «+ عملية / دين جديد» للبدء.</div>`
             : `<div class="grid-2">
-                ${list
-                  .map((d) => {
-                    const rem = Math.max(0, (d.totalAmount || 0) - (d.paidAmount || 0));
-                    const pct = Math.min(100, Math.round(((d.paidAmount || 0) / (d.totalAmount || 1)) * 100));
-                    const isOverdue = d.status !== 'settled' && d.dueDate && d.dueDate < today;
-                    const curr = d.currency || currency;
+                ${filtered
+                  .map(({ contact, ledger }) => {
+                    const netStatusHtml =
+                      ledger.net > 0
+                        ? `<span class="badge badge-ok">لك عنده ${formatMoney(ledger.net, currency, hide)}</span>`
+                        : ledger.net < 0
+                          ? `<span class="badge badge-danger">عليك له ${formatMoney(Math.abs(ledger.net), currency, hide)}</span>`
+                          : `<span class="badge badge-info">الحساب خالص / مسدد</span>`;
+
                     return `
-                      <div class="card" style="background:var(--bg-elev);box-shadow:none">
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                      <div class="card ledger-card" data-open-contact="${escapeHtml(contact.id)}">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px">
                           <div>
-                            <div style="font-weight:800;font-size:15px">👤 ${escapeHtml(d.personName)}</div>
-                            <div class="muted" style="font-size:12px">${d.note ? escapeHtml(d.note) : ''} ${d.phone ? `• 📞 ${escapeHtml(d.phone)}` : ''}</div>
+                            <div style="font-weight:800;font-size:16px">👤 ${escapeHtml(contact.name)}</div>
+                            <div class="muted" style="font-size:12px">
+                              ${contact.phone ? `📞 ${escapeHtml(contact.phone)}` : 'بدون رقم هاتف'}
+                              ${contact.note ? ` • ${escapeHtml(contact.note)}` : ''}
+                            </div>
                           </div>
-                          <span class="badge ${d.status === 'settled' ? 'badge-ok' : d.type === 'owed_to_me' ? 'badge-info' : 'badge-danger'}">
-                            ${d.status === 'settled' ? 'مسدد بالكامل' : d.type === 'owed_to_me' ? 'لك' : 'عليك'}
-                          </span>
+                          ${ledger.overdueCount > 0 ? `<span class="badge badge-danger">متأخر (${ledger.overdueCount})</span>` : ''}
                         </div>
 
-                        <div class="progress-track">
-                          <div class="progress-fill" style="width:${pct}%"></div>
+                        <div class="ledger-totals">
+                          <div>
+                            <small class="muted">إجمالي «لي»</small>
+                            <strong class="text-inc">${formatMoney(ledger.owedToMeRemaining, currency, hide)}</strong>
+                          </div>
+                          <div>
+                            <small class="muted">إجمالي «عليّ»</small>
+                            <strong class="text-exp">${formatMoney(ledger.iOweRemaining, currency, hide)}</strong>
+                          </div>
                         </div>
 
-                        <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:8px">
-                          <span>المدفوع: <strong>${formatMoney(d.paidAmount, curr, hide)}</strong></span>
-                          <span>المتبقي: <strong class="${d.type === 'i_owe' ? 'text-exp' : 'text-inc'}">${formatMoney(rem, curr, hide)}</strong></span>
-                        </div>
-
-                        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:10px">
-                          <span class="muted">الاستحقاق: ${d.dueDate || 'غير محدد'}</span>
-                          ${isOverdue ? `<span class="badge badge-danger">متأخر!</span>` : ''}
-                        </div>
-
-                        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
-                          ${d.status !== 'settled' ? `<button class="btn btn-primary btn-sm" data-pay-debt="${d.id}">💵 تسجيل دفعة</button>` : ''}
-                          <button class="btn btn-danger btn-sm" data-del-debt="${d.id}">🗑️</button>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
+                          ${netStatusHtml}
+                          <div style="display:flex;gap:6px">
+                            <button type="button" class="btn btn-soft btn-sm" data-open-contact-btn="${escapeHtml(contact.id)}">📄 كشف الحساب</button>
+                            <button type="button" class="btn btn-whatsapp btn-sm" data-wa-contact="${escapeHtml(contact.id)}" title="مشاركة كشف الحساب عبر واتساب">📲 واتساب</button>
+                          </div>
                         </div>
                       </div>`;
                   })
@@ -1241,73 +1404,571 @@ export function openBudgetModal(ctx, editBudget = null) {
   });
 }
 
-export function openDebtModal(ctx) {
+export function openContactModal(ctx, editContact = null, onSaved = null) {
+  const { refresh } = ctx;
+  const html = `
+    <form id="contact-form">
+      <div class="form-group">
+        <label class="form-label">الاسم *</label>
+        <input required class="input" id="cnt-name" placeholder="مثلاً: أحمد محمود، شركة التقسيط" value="${escapeHtml(editContact?.name || '')}" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">رقم الهاتف (اختياري — لمشاركة واتساب)</label>
+        <input type="tel" class="input" id="cnt-phone" placeholder="01xxxxxxxxx" value="${escapeHtml(editContact?.phone || '')}" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">ملاحظة (اختياري)</label>
+        <input class="input" id="cnt-note" placeholder="صديق، عمل، مورد..." value="${escapeHtml(editContact?.note || '')}" />
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">${editContact ? 'حفظ التعديلات' : 'إضافة جهة الاتصال'}</button>
+    </form>
+  `;
+  openModal(editContact ? 'تعديل جهة اتصال' : 'إضافة جهة اتصال جديدة', html, (body) => {
+    body.querySelector('#contact-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const item = {
+        id: editContact ? editContact.id : uid('cnt'),
+        name: body.querySelector('#cnt-name').value.trim(),
+        phone: body.querySelector('#cnt-phone').value.trim(),
+        note: body.querySelector('#cnt-note').value.trim(),
+        createdAt: editContact?.createdAt || new Date().toISOString()
+      };
+      if (!item.name) return;
+      await db.put('contacts', item);
+
+      // Keep personName / phone in sync on linked debts
+      if (editContact) {
+        const linked = (ctx.state.debts || []).filter((d) => d.contactId === item.id);
+        for (const d of linked) {
+          d.personName = item.name;
+          d.phone = item.phone;
+          await db.put('debts', d);
+        }
+      }
+
+      closeModal();
+      showToast(editContact ? 'تم تحديث جهة الاتصال' : 'تمت إضافة جهة الاتصال');
+      await refresh();
+      if (onSaved) onSaved(item);
+    });
+  });
+}
+
+export function openDebtModal(ctx, preselectedContactId = '', preselectedType = 'owed_to_me', onAfterSave = null) {
   const { state, refresh } = ctx;
+  const contacts = state.contacts || [];
+  const defaultWalletSync = Boolean(preselectedContactId);
+
+  const buildContactOptions = (list, selectedId) => {
+    if (!list.length) return `<option value="">-- أضف جهة اتصال أولاً --</option>`;
+    return list
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>👤 ${escapeHtml(c.name)}${c.phone ? ` (${escapeHtml(c.phone)})` : ''}</option>`
+      )
+      .join('');
+  };
+
   const html = `
     <form id="debt-form">
+      <div class="form-group">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <label class="form-label" style="margin:0">جهة الاتصال *</label>
+          <button type="button" class="btn btn-soft btn-sm" id="toggle-quick-contact">+ جهة اتصال جديدة</button>
+        </div>
+        <input type="search" class="input" id="d-contact-filter" placeholder="🔍 بحث سريع في جهات الاتصال..." style="margin-bottom:6px" />
+        <select required class="select" id="d-contact">
+          ${buildContactOptions(contacts, preselectedContactId || contacts[0]?.id || '')}
+        </select>
+      </div>
+
+      <div id="quick-contact-box" class="hidden" style="padding:12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;margin-bottom:14px">
+        <div style="font-weight:700;font-size:13px;margin-bottom:8px">إضافة جهة اتصال سريعة</div>
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:8px">
+            <input class="input" id="qc-name" placeholder="الاسم *" />
+          </div>
+          <div class="form-group" style="margin-bottom:8px">
+            <input type="tel" class="input" id="qc-phone" placeholder="الهاتف (اختياري)" />
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="btn btn-outline btn-sm" id="qc-cancel">إلغاء</button>
+          <button type="button" class="btn btn-primary btn-sm" id="qc-save">حفظ واختيار</button>
+        </div>
+      </div>
+
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">النوع</label>
+          <label class="form-label">النوع *</label>
           <select class="select" id="d-type">
-            <option value="owed_to_me">لي (مستحقات عند شخص)</option>
-            <option value="i_owe">عليّ (دين أو قسط)</option>
+            <option value="owed_to_me" ${preselectedType === 'owed_to_me' ? 'selected' : ''}>أعطيته / لي (مستحقات)</option>
+            <option value="i_owe" ${preselectedType === 'i_owe' ? 'selected' : ''}>أخذت منه / عليّ (دين أو قسط)</option>
           </select>
         </div>
         <div class="form-group">
-          <label class="form-label">اسم الشخص أو الجهة *</label>
-          <input required class="input" id="d-person" placeholder="مثلاً: محمد، قسط السيارة" />
+          <label class="form-label">المبلغ *</label>
+          <input type="number" step="any" min="0.01" required class="input" id="d-total" placeholder="0.00" />
         </div>
       </div>
+
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">إجمالي المبلغ *</label>
-          <input type="number" step="any" min="1" required class="input" id="d-total" />
+          <label class="form-label">التاريخ *</label>
+          <input type="date" required class="input" id="d-start" value="${todayISO()}" />
         </div>
         <div class="form-group">
-          <label class="form-label">المدفوع حتى الآن</label>
-          <input type="number" step="any" min="0" class="input" id="d-paid" value="0" />
-        </div>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">تاريخ الاستحقاق</label>
+          <label class="form-label">تاريخ الاستحقاق (اختياري)</label>
           <input type="date" class="input" id="d-due" />
         </div>
+      </div>
+
+      <div class="form-row">
         <div class="form-group">
-          <label class="form-label">رقم الهاتف (اختياري)</label>
-          <input type="tel" class="input" id="d-phone" placeholder="01xxxxxxxxx" />
+          <label class="form-label">المدفوع مسبقاً (اختياري)</label>
+          <input type="number" step="any" min="0" class="input" id="d-paid" value="0" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">ملاحظة</label>
+          <input class="input" id="d-note" placeholder="سبب العملية أو تفاصيل القسط" />
         </div>
       </div>
+
       <div class="form-group">
-        <label class="form-label">ملاحظات</label>
-        <input class="input" id="d-note" placeholder="تفاصيل الدين أو القسط" />
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="d-wallet-sync" ${defaultWalletSync ? 'checked' : ''} />
+          <span>تسجيلها أيضاً كمعاملة في المحفظة</span>
+        </label>
       </div>
-      <button type="submit" class="btn btn-primary btn-full">حفظ</button>
+      <div class="form-group ${defaultWalletSync ? '' : 'hidden'}" id="d-wallet-group">
+        <label class="form-label">المحفظة</label>
+        <select class="select" id="d-wallet">
+          ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.icon)} ${escapeHtml(w.name)}</option>`).join('')}
+        </select>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">حفظ العملية</button>
     </form>
   `;
-  openModal('إضافة دين أو قسط', html, (body) => {
+
+  openModal('إضافة عملية / دين جديد', html, (body) => {
+    let localContacts = [...contacts];
+    const contactSelect = body.querySelector('#d-contact');
+    const filterInput = body.querySelector('#d-contact-filter');
+    const qcBox = body.querySelector('#quick-contact-box');
+    const walletSyncChk = body.querySelector('#d-wallet-sync');
+    const walletGroup = body.querySelector('#d-wallet-group');
+
+    walletSyncChk.addEventListener('change', () => {
+      walletGroup.classList.toggle('hidden', !walletSyncChk.checked);
+    });
+
+    filterInput.addEventListener('input', () => {
+      const q = filterInput.value.trim().toLowerCase();
+      const filteredList = q
+        ? localContacts.filter(
+            (c) =>
+              (c.name || '').toLowerCase().includes(q) ||
+              (c.phone || '').toLowerCase().includes(q)
+          )
+        : localContacts;
+      const prev = contactSelect.value;
+      contactSelect.innerHTML = buildContactOptions(filteredList, prev);
+    });
+
+    body.querySelector('#toggle-quick-contact').addEventListener('click', () => {
+      qcBox.classList.toggle('hidden');
+      if (!qcBox.classList.contains('hidden')) {
+        body.querySelector('#qc-name').focus();
+      }
+    });
+
+    body.querySelector('#qc-cancel').addEventListener('click', () => {
+      qcBox.classList.add('hidden');
+    });
+
+    body.querySelector('#qc-save').addEventListener('click', async () => {
+      const name = body.querySelector('#qc-name').value.trim();
+      const phone = body.querySelector('#qc-phone').value.trim();
+      if (!name) {
+        showToast('أدخل اسم جهة الاتصال');
+        return;
+      }
+      const newContact = {
+        id: uid('cnt'),
+        name,
+        phone,
+        note: '',
+        createdAt: new Date().toISOString()
+      };
+      await db.put('contacts', newContact);
+      localContacts.push(newContact);
+      localContacts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+      filterInput.value = '';
+      contactSelect.innerHTML = buildContactOptions(localContacts, newContact.id);
+      body.querySelector('#qc-name').value = '';
+      body.querySelector('#qc-phone').value = '';
+      qcBox.classList.add('hidden');
+      showToast('تمت إضافة جهة الاتصال ✓');
+    });
+
     body.querySelector('#debt-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const contactId = contactSelect.value;
+      const contact = localContacts.find((c) => c.id === contactId);
+      if (!contact) {
+        showToast('اختر جهة اتصال أو أضف جهة اتصال جديدة أولاً');
+        return;
+      }
+
+      const type = body.querySelector('#d-type').value;
       const totalAmount = Number(body.querySelector('#d-total').value);
-      const paidAmount = Number(body.querySelector('#d-paid').value) || 0;
+      const paidAmount = Math.min(totalAmount, Math.max(0, Number(body.querySelector('#d-paid').value) || 0));
+      const startDate = body.querySelector('#d-start').value || todayISO();
+      const dueDate = body.querySelector('#d-due').value;
+      const note = body.querySelector('#d-note').value.trim();
+
       const item = {
         id: uid('d'),
-        type: body.querySelector('#d-type').value,
-        personName: body.querySelector('#d-person').value.trim(),
-        phone: body.querySelector('#d-phone').value.trim(),
+        contactId: contact.id,
+        type,
+        personName: contact.name,
+        phone: contact.phone || '',
         totalAmount,
         paidAmount,
         currency: state.settings.defaultCurrency,
-        startDate: todayISO(),
-        dueDate: body.querySelector('#d-due').value,
-        note: body.querySelector('#d-note').value.trim(),
+        startDate,
+        dueDate,
+        note,
         payments: [],
         status: paidAmount >= totalAmount ? 'settled' : 'active'
       };
       await db.put('debts', item);
+
+      if (walletSyncChk.checked) {
+        const walletId = body.querySelector('#d-wallet').value;
+        if (walletId) {
+          await db.put('transactions', {
+            id: uid('tx'),
+            type: type === 'owed_to_me' ? 'expense' : 'income',
+            amount: totalAmount,
+            walletId,
+            categoryId: type === 'owed_to_me' ? 'exp_installments' : 'inc_refund',
+            date: startDate,
+            personName: contact.name,
+            note:
+              note ||
+              (type === 'owed_to_me'
+                ? `مبلغ أُعطي لـ ${contact.name}`
+                : `مبلغ أُخذ من ${contact.name}`),
+            createdAt: new Date().toISOString()
+          });
+        }
+      }
+
       closeModal();
-      showToast('تمت الإضافة بنجاح');
+      showToast('تمت إضافة العملية بنجاح');
       await refresh();
+      if (onAfterSave) onAfterSave(contact.id);
+    });
+  });
+}
+
+export function openContactPaymentModal(ctx, contactId, onAfterSave = null) {
+  const { state, refresh } = ctx;
+  const contact = (state.contacts || []).find((c) => c.id === contactId);
+  if (!contact) return;
+
+  const ledger = computeContactLedger(contact, state);
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const defaultDir = ledger.net < 0 ? 'paid' : 'received';
+  const defaultAmt = Math.abs(ledger.net) > 0 ? Math.abs(ledger.net) : '';
+
+  const html = `
+    <form id="contact-pay-form">
+      <p class="muted" style="margin-top:0">
+        تسجيل دفعة سداد مع <strong>${escapeHtml(contact.name)}</strong>
+      </p>
+      <div class="form-group">
+        <label class="form-label">اتجاه السداد *</label>
+        <select class="select" id="cp-dir">
+          <option value="received" ${defaultDir === 'received' ? 'selected' : ''}>استلمت منه سداد (يخصم من «لي»)</option>
+          <option value="paid" ${defaultDir === 'paid' ? 'selected' : ''}>دفعت له سداد (يخصم من «عليّ»)</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">مبلغ السداد (${getCurrencySymbol(currency)}) *</label>
+          <input type="number" step="any" min="0.01" required class="input" id="cp-amount" value="${defaultAmt}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">التاريخ *</label>
+          <input type="date" required class="input" id="cp-date" value="${todayISO()}" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">ملاحظة (اختياري)</label>
+        <input class="input" id="cp-note" placeholder="مثلاً: دفعة نقدية، تحويل إنستاباي..." />
+      </div>
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="cp-sync" checked />
+          <span>تسجيلها أيضاً كمعاملة في المحفظة</span>
+        </label>
+      </div>
+      <div class="form-group" id="cp-wallet-group">
+        <label class="form-label">المحفظة</label>
+        <select class="select" id="cp-wallet">
+          ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.icon)} ${escapeHtml(w.name)}</option>`).join('')}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full">تأكيد السداد</button>
+    </form>
+  `;
+
+  openModal('تسجيل سداد', html, (body) => {
+    const syncChk = body.querySelector('#cp-sync');
+    const wGroup = body.querySelector('#cp-wallet-group');
+    syncChk.addEventListener('change', () => {
+      wGroup.classList.toggle('hidden', !syncChk.checked);
+    });
+
+    body.querySelector('#contact-pay-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const dir = body.querySelector('#cp-dir').value; // received | paid
+      const amt = Number(body.querySelector('#cp-amount').value);
+      const date = body.querySelector('#cp-date').value || todayISO();
+      const note = body.querySelector('#cp-note').value.trim();
+      const syncWallet = syncChk.checked;
+      const walletId = body.querySelector('#cp-wallet').value;
+
+      const targetType = dir === 'received' ? 'owed_to_me' : 'i_owe';
+      const openDebts = (ctx.state.debts || [])
+        .filter((d) => d.contactId === contact.id && d.type === targetType && d.status !== 'settled')
+        .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+
+      let remainingToApply = amt;
+      for (const d of openDebts) {
+        if (remainingToApply <= 0.0001) break;
+        const debtRem = Math.max(0, (Number(d.totalAmount) || 0) - (Number(d.paidAmount) || 0));
+        if (debtRem <= 0) continue;
+        const applyAmt = Math.min(debtRem, remainingToApply);
+        d.paidAmount = (Number(d.paidAmount) || 0) + applyAmt;
+        d.payments = Array.isArray(d.payments) ? d.payments : [];
+        d.payments.push({ date, amount: applyAmt, note: note || 'دفعة سداد' });
+        if (d.paidAmount >= (Number(d.totalAmount) || 0) - 0.0001) {
+          d.status = 'settled';
+        }
+        await db.put('debts', d);
+        remainingToApply -= applyAmt;
+      }
+
+      // If payment exceeds open debts of that direction, record remainder on opposite side so net is exact
+      if (remainingToApply > 0.001) {
+        await db.put('debts', {
+          id: uid('d'),
+          contactId: contact.id,
+          type: dir === 'received' ? 'i_owe' : 'owed_to_me',
+          personName: contact.name,
+          phone: contact.phone || '',
+          totalAmount: remainingToApply,
+          paidAmount: 0,
+          currency,
+          startDate: date,
+          dueDate: '',
+          note: note || 'رصيد سداد إضافي',
+          payments: [],
+          status: 'active'
+        });
+      }
+
+      if (syncWallet && walletId) {
+        await db.put('transactions', {
+          id: uid('tx'),
+          type: dir === 'received' ? 'income' : 'expense',
+          amount: amt,
+          walletId,
+          categoryId: dir === 'received' ? 'inc_refund' : 'exp_installments',
+          date,
+          personName: contact.name,
+          note:
+            note ||
+            (dir === 'received'
+              ? `سداد مستلم من ${contact.name}`
+              : `سداد مدفوع لـ ${contact.name}`),
+          createdAt: new Date().toISOString()
+        });
+      }
+
+      closeModal();
+      showToast('تم تسجيل السداد بنجاح 💵');
+      await refresh();
+      if (onAfterSave) onAfterSave(contact.id);
+    });
+  });
+}
+
+export function openContactStatementModal(ctx, contactId) {
+  const { state, refresh } = ctx;
+  const contact = (state.contacts || []).find((c) => c.id === contactId);
+  if (!contact) return;
+
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const hide = !!state.settings.hideBalances;
+  const ledger = computeContactLedger(contact, state);
+
+  const netText =
+    ledger.net > 0
+      ? `لك عنده ${formatMoney(ledger.net, currency, hide)}`
+      : ledger.net < 0
+        ? `عليك له ${formatMoney(Math.abs(ledger.net), currency, hide)}`
+        : 'الحساب خالص / مسدد ✅';
+  const netCls = ledger.net > 0 ? 'text-inc' : ledger.net < 0 ? 'text-exp' : '';
+
+  const html = `
+    <div class="stack" style="gap:14px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:12px;background:var(--bg-elev);border-radius:14px;border:1px solid var(--border)">
+        <div>
+          <div style="font-weight:800;font-size:17px">👤 ${escapeHtml(contact.name)}</div>
+          <div class="muted" style="font-size:12px">
+            ${contact.phone ? `📞 ${escapeHtml(contact.phone)}` : 'بدون رقم هاتف'}
+            ${contact.note ? ` • ${escapeHtml(contact.note)}` : ''}
+          </div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn btn-outline btn-sm" id="stmt-edit-contact">✏️ تعديل</button>
+          <button type="button" class="btn btn-danger btn-sm" id="stmt-del-contact">🗑️</button>
+        </div>
+      </div>
+
+      <div class="ledger-summary-box">
+        <div>
+          <small class="muted">إجمالي «لي»</small>
+          <strong class="text-inc">${formatMoney(ledger.owedToMeRemaining, currency, hide)}</strong>
+        </div>
+        <div>
+          <small class="muted">إجمالي «عليّ»</small>
+          <strong class="text-exp">${formatMoney(ledger.iOweRemaining, currency, hide)}</strong>
+        </div>
+        <div>
+          <small class="muted">الصافي النهائي</small>
+          <strong class="${netCls}">${netText}</strong>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-primary btn-sm" id="stmt-add-gave">+ أعطيته مبلغ</button>
+        <button type="button" class="btn btn-danger btn-sm" id="stmt-add-took">+ أخذت منه مبلغ</button>
+        <button type="button" class="btn btn-soft btn-sm" id="stmt-add-pay">💵 تسجيل سداد</button>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-whatsapp btn-sm" id="stmt-wa-share" style="flex:1">📲 مشاركة عبر واتساب</button>
+        <button type="button" class="btn btn-outline btn-sm" id="stmt-copy-text">📋 نسخ النص</button>
+      </div>
+
+      <div>
+        <div style="font-weight:700;font-size:14px;margin-bottom:8px">📋 سجل العمليات (${ledger.entries.length})</div>
+        ${
+          ledger.entries.length === 0
+            ? `<div class="empty-state" style="padding:18px">لا توجد عمليات مسجلة لهذا الشخص بعد.</div>`
+            : `<div class="tx-list">
+                ${ledger.entries
+                  .map((e) => {
+                    const isPositive = e.kind === 'gave' || e.kind === 'paid_payment';
+                    const badgeCls =
+                      e.kind === 'gave'
+                        ? 'badge-info'
+                        : e.kind === 'took'
+                          ? 'badge-danger'
+                          : 'badge-ok';
+                    return `
+                      <div class="tx-item" style="padding:10px 12px">
+                        <div class="tx-info">
+                          <div class="tx-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <span class="badge ${badgeCls}" style="font-size:11px">${e.label}</span>
+                            ${e.note ? `<span>${escapeHtml(e.note)}</span>` : ''}
+                          </div>
+                          <div class="tx-meta">
+                            <span>📅 ${escapeHtml(e.date)}</span>
+                            ${e.dueDate ? `<span>• استحقاق: ${escapeHtml(e.dueDate)}</span>` : ''}
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <div class="tx-amount ${isPositive ? 'text-inc' : 'text-exp'}" style="font-size:14px">
+                            ${formatMoney(e.amount, currency, hide)}
+                          </div>
+                          ${
+                            !e.isPayment
+                              ? `<button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-stmt-del-debt="${escapeHtml(e.debtId)}" title="حذف العملية">🗑️</button>`
+                              : ''
+                          }
+                        </div>
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  openModal(`كشف حساب — ${contact.name}`, html, (body) => {
+    const reopen = (id) => openContactStatementModal(ctx, id || contact.id);
+
+    body.querySelector('#stmt-edit-contact').addEventListener('click', () => {
+      openContactModal(ctx, contact, (updated) => reopen(updated.id));
+    });
+
+    body.querySelector('#stmt-del-contact').addEventListener('click', async () => {
+      const msg =
+        ledger.debts.length > 0
+          ? `سيتم حذف جهة الاتصال «${contact.name}» مع جميع عملياتها (${ledger.debts.length}). هل أنت متأكد؟`
+          : `هل تريد حذف جهة الاتصال «${contact.name}»؟`;
+      if (!confirm(msg)) return;
+      for (const d of ledger.debts) {
+        await db.delete('debts', d.id);
+      }
+      await db.delete('contacts', contact.id);
+      closeModal();
+      showToast('تم حذف جهة الاتصال');
+      await refresh();
+    });
+
+    body.querySelector('#stmt-add-gave').addEventListener('click', () => {
+      openDebtModal(ctx, contact.id, 'owed_to_me', reopen);
+    });
+
+    body.querySelector('#stmt-add-took').addEventListener('click', () => {
+      openDebtModal(ctx, contact.id, 'i_owe', reopen);
+    });
+
+    body.querySelector('#stmt-add-pay').addEventListener('click', () => {
+      openContactPaymentModal(ctx, contact.id, reopen);
+    });
+
+    body.querySelector('#stmt-wa-share').addEventListener('click', () => {
+      openWhatsAppStatement(contact, ledger, currency);
+    });
+
+    body.querySelector('#stmt-copy-text').addEventListener('click', async () => {
+      const text = buildWhatsAppStatementText(contact, ledger, currency);
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('تم نسخ نص كشف الحساب 📋');
+      } catch {
+        showToast('تعذر النسخ التلقائي');
+      }
+    });
+
+    body.querySelectorAll('[data-stmt-del-debt]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('هل تريد حذف هذه العملية من كشف الحساب؟')) return;
+        await db.delete('debts', btn.dataset.stmtDelDebt);
+        showToast('تم حذف العملية');
+        await refresh();
+        reopen(contact.id);
+      });
     });
   });
 }

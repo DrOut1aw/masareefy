@@ -1,5 +1,13 @@
 import { currentMonthKey, todayISO, uid } from './defaults.js';
-import { db, hashPin, initDatabase, loadAllState, onDbChange, processDueRecurring } from './db.js';
+import {
+  db,
+  hashPin,
+  initDatabase,
+  loadAllState,
+  migrateLegacyDebtsToContacts,
+  onDbChange,
+  processDueRecurring
+} from './db.js';
 import { getMonthLabel, shiftMonth } from './analytics.js';
 import {
   clearFirebaseConfig,
@@ -16,12 +24,15 @@ import {
 import {
   applyVisualSettings,
   closeModal,
+  computeContactLedger,
   downloadJSONBackup,
   exportTransactionsCSV,
   handleSettingsRestore,
   openBudgetModal,
   openCategoryModal,
   openCloudAuthModal,
+  openContactModal,
+  openContactStatementModal,
   openDebtModal,
   openDebtPaymentModal,
   openFirebaseConfigModal,
@@ -34,6 +45,7 @@ import {
   openRecurringModal,
   openTransactionModal,
   openWalletModal,
+  openWhatsAppStatement,
   printMonthlyReport,
   renderBudgets,
   renderDashboard,
@@ -64,6 +76,7 @@ const ctx = {
   activeTab: 'dashboard',
   selectedMonth: currentMonthKey(),
   debtTab: 'all',
+  debtSearch: '',
   filters: {
     search: '',
     type: 'all',
@@ -227,11 +240,44 @@ function bindDynamicEvents(root) {
     });
   });
 
-  // Debts
+  // Debts & Contacts Ledger
+  const debtSearchInput = root.querySelector('#debt-contact-search');
+  if (debtSearchInput) {
+    debtSearchInput.addEventListener('input', (e) => {
+      ctx.debtSearch = e.target.value;
+      renderCurrentTab();
+      const el = document.getElementById('debt-contact-search');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }
   root.querySelectorAll('[data-debt-tab]').forEach((el) => {
     el.addEventListener('click', () => {
       ctx.debtTab = el.dataset.debtTab;
       renderCurrentTab();
+    });
+  });
+  root.querySelectorAll('[data-open-contact]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-wa-contact]')) return;
+      openContactStatementModal(ctx, el.dataset.openContact);
+    });
+  });
+  root.querySelectorAll('[data-open-contact-btn]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openContactStatementModal(ctx, el.dataset.openContactBtn);
+    });
+  });
+  root.querySelectorAll('[data-wa-contact]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const contact = (ctx.state.contacts || []).find((c) => c.id === el.dataset.waContact);
+      if (!contact) return;
+      const ledger = computeContactLedger(contact, ctx.state);
+      openWhatsAppStatement(contact, ledger, ctx.state.settings.defaultCurrency || 'EGP');
     });
   });
   root.querySelectorAll('[data-pay-debt]').forEach((el) => {
@@ -353,6 +399,7 @@ function bindDynamicEvents(root) {
       const act = el.dataset.action;
       if (act === 'add-wallet') openWalletModal(ctx);
       else if (act === 'add-budget') openBudgetModal(ctx);
+      else if (act === 'add-contact') openContactModal(ctx);
       else if (act === 'add-debt') openDebtModal(ctx);
       else if (act === 'add-goal') openGoalModal(ctx);
       else if (act === 'add-recurring') openRecurringModal(ctx);
@@ -598,6 +645,7 @@ async function boot() {
   // Connect Firebase Cloud Sync (non-blocking, offline-safe)
   onDbChange(handleLocalDbChange);
   setRemoteDataHandler(async (fromRealtime = false) => {
+    await migrateLegacyDebtsToContacts();
     await refresh();
     if (fromRealtime) {
       showToast('تمت مزامنة تحديثات جديدة ☁️');

@@ -7,13 +7,14 @@ import {
 } from './defaults.js';
 
 const DB_NAME = 'MasareefyDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = [
   'wallets',
   'categories',
   'transactions',
   'budgets',
+  'contacts',
   'debts',
   'recurring',
   'goals',
@@ -119,6 +120,47 @@ export const db = {
   }
 };
 
+export async function migrateLegacyDebtsToContacts() {
+  const [contacts, debts] = await Promise.all([db.getAll('contacts'), db.getAll('debts')]);
+  const contactById = new Map(contacts.map((c) => [c.id, c]));
+  const contactByName = new Map(
+    contacts.map((c) => [String(c.name || '').trim().toLowerCase(), c])
+  );
+  let migratedCount = 0;
+
+  for (const d of debts) {
+    if (d.contactId && contactById.has(d.contactId)) continue;
+
+    const rawName = String(d.personName || 'غير مسمى').trim() || 'غير مسمى';
+    const key = rawName.toLowerCase();
+    let contact = contactByName.get(key);
+
+    if (!contact) {
+      contact = {
+        id: uid('cnt'),
+        name: rawName,
+        phone: String(d.phone || '').trim(),
+        note: '',
+        createdAt: d.startDate ? new Date(d.startDate).toISOString() : new Date().toISOString()
+      };
+      await db.put('contacts', contact);
+      contactById.set(contact.id, contact);
+      contactByName.set(key, contact);
+    } else if (!contact.phone && d.phone) {
+      contact.phone = String(d.phone).trim();
+      await db.put('contacts', contact);
+    }
+
+    d.contactId = contact.id;
+    d.personName = contact.name;
+    if (!d.phone && contact.phone) d.phone = contact.phone;
+    await db.put('debts', d);
+    migratedCount++;
+  }
+
+  return migratedCount;
+}
+
 export async function initDatabase() {
   await openDB();
   const [settings, categories, wallets] = await Promise.all([
@@ -136,15 +178,18 @@ export async function initDatabase() {
   if (!wallets.length) {
     await db.putMany('wallets', DEFAULT_WALLETS);
   }
+
+  await migrateLegacyDebtsToContacts();
 }
 
 export async function loadAllState() {
-  const [wallets, categories, transactions, budgets, debts, recurring, goals, settings] =
+  const [wallets, categories, transactions, budgets, contacts, debts, recurring, goals, settings] =
     await Promise.all([
       db.getAll('wallets'),
       db.getAll('categories'),
       db.getAll('transactions'),
       db.getAll('budgets'),
+      db.getAll('contacts'),
       db.getAll('debts'),
       db.getAll('recurring'),
       db.getAll('goals'),
@@ -152,12 +197,14 @@ export async function loadAllState() {
     ]);
 
   transactions.sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+  contacts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
 
   return {
     wallets,
     categories,
     transactions,
     budgets,
+    contacts,
     debts,
     recurring,
     goals,
@@ -187,10 +234,12 @@ export async function importFullBackup(backupObj) {
   if (Array.isArray(d.categories)) await db.putMany('categories', d.categories);
   if (Array.isArray(d.transactions)) await db.putMany('transactions', d.transactions);
   if (Array.isArray(d.budgets)) await db.putMany('budgets', d.budgets);
+  if (Array.isArray(d.contacts)) await db.putMany('contacts', d.contacts);
   if (Array.isArray(d.debts)) await db.putMany('debts', d.debts);
   if (Array.isArray(d.recurring)) await db.putMany('recurring', d.recurring);
   if (Array.isArray(d.goals)) await db.putMany('goals', d.goals);
   if (d.settings) await db.put('settings', { ...DEFAULT_SETTINGS, ...d.settings, id: 'main' });
+  await migrateLegacyDebtsToContacts();
 }
 
 export async function resetAllData() {
@@ -248,9 +297,28 @@ export async function seedDemoData() {
   ];
   await db.putMany('budgets', budgets);
 
+  const contacts = [
+    {
+      id: 'cnt_demo_1',
+      name: 'أحمد محمود',
+      phone: '01012345678',
+      note: 'صديق العمل',
+      createdAt: new Date().toISOString()
+    },
+    {
+      id: 'cnt_demo_2',
+      name: 'قسط اللابتوب',
+      phone: '',
+      note: 'شركة التقسيط',
+      createdAt: new Date().toISOString()
+    }
+  ];
+  await db.putMany('contacts', contacts);
+
   const debts = [
     {
       id: uid('d'),
+      contactId: 'cnt_demo_1',
       type: 'owed_to_me',
       personName: 'أحمد محمود',
       phone: '01012345678',
@@ -265,6 +333,7 @@ export async function seedDemoData() {
     },
     {
       id: uid('d'),
+      contactId: 'cnt_demo_2',
       type: 'i_owe',
       personName: 'قسط اللابتوب',
       phone: '',
