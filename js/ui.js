@@ -40,11 +40,13 @@ import {
 } from './cloudSync.js';
 
 export function escapeHtml(str = '') {
+  if (str === null || str === undefined) return '';
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function showToast(message) {
@@ -123,7 +125,7 @@ function renderTxRow(tx, state, currency) {
   return `
     <div class="tx-row">
       <div class="tx-main">
-        <div class="tx-cat-icon" style="background:${bg}">${icon}</div>
+        <div class="tx-cat-icon" style="background:${bg}">${escapeHtml(icon)}</div>
         <div class="tx-info">
           <div class="tx-title">${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}</div>
           <div class="tx-meta">
@@ -256,7 +258,7 @@ export function renderDashboard(ctx) {
                     (b) => `
                     <div style="margin-bottom:12px">
                       <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700">
-                        <span>${b.category.icon} ${escapeHtml(b.category.name)}</span>
+                        <span>${escapeHtml(b.category.icon)} ${escapeHtml(b.category.name)}</span>
                         <span>${formatMoney(b.spent, currency, hide)} / ${formatMoney(b.limitAmount, currency, hide)} (${b.pct}%)</span>
                       </div>
                       <div class="progress-track">
@@ -296,7 +298,7 @@ export function renderDashboard(ctx) {
                     return `
                       <div style="margin-bottom:14px">
                         <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700">
-                          <span>${g.icon || '🎯'} ${escapeHtml(g.name)}</span>
+                          <span>${escapeHtml(g.icon || '🎯')} ${escapeHtml(g.name)}</span>
                           <span>${pct}%</span>
                         </div>
                         <div class="progress-track">
@@ -377,7 +379,7 @@ export function renderTransactions(ctx) {
           <select id="tx-filter-cat" class="select" style="flex:1;min-width:140px">
             <option value="all">كل التصنيفات</option>
             ${state.categories
-              .map((c) => `<option value="${c.id}" ${filters.categoryId === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.name)}</option>`)
+              .map((c) => `<option value="${c.id}" ${filters.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
               .join('')}
           </select>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
@@ -479,7 +481,7 @@ export function renderBudgets(ctx) {
                     (b) => `
                     <div class="card" style="background:var(--bg-elev);box-shadow:none">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                        <div style="font-weight:800;font-size:15px">${b.category.icon} ${escapeHtml(b.category.name)}</div>
+                        <div style="font-weight:800;font-size:15px">${escapeHtml(b.category.icon)} ${escapeHtml(b.category.name)}</div>
                         <span class="badge ${b.status === 'exceeded' ? 'badge-danger' : b.status === 'warning' ? 'badge-warn' : 'badge-ok'}">
                           ${b.status === 'exceeded' ? 'تجاوز الحد!' : b.status === 'warning' ? 'قارب الحد' : 'آمن'} (${b.pct}%)
                         </span>
@@ -636,7 +638,7 @@ export function renderGoalsAndRecurring(ctx) {
                     return `
                       <div class="card" style="background:var(--bg-elev);box-shadow:none">
                         <div style="display:flex;justify-content:space-between;align-items:center">
-                          <div style="font-weight:800;font-size:16px">${g.icon || '🎯'} ${escapeHtml(g.name)}</div>
+                          <div style="font-weight:800;font-size:16px">${escapeHtml(g.icon || '🎯')} ${escapeHtml(g.name)}</div>
                           <span class="badge badge-ok">${pct}%</span>
                         </div>
                         <div class="progress-track">
@@ -680,7 +682,7 @@ export function renderGoalsAndRecurring(ctx) {
                     return `
                       <div class="tx-row">
                         <div class="tx-main">
-                          <div class="tx-cat-icon" style="background:${cat?.color || '#64748b'}26">${cat?.icon || '🔄'}</div>
+                          <div class="tx-cat-icon" style="background:${cat?.color || '#64748b'}26">${escapeHtml(cat?.icon || '🔄')}</div>
                           <div class="tx-info">
                             <div class="tx-title">${escapeHtml(r.title)} <span class="badge ${r.active ? 'badge-ok' : 'badge-warn'}">${r.active ? 'مفعّلة' : 'متوقفة'}</span></div>
                             <div class="tx-meta">
@@ -962,7 +964,7 @@ export function renderSettings(ctx) {
             .map(
               (c) => `
               <span class="badge" style="background:${c.color}22;color:var(--text);border:1px solid ${c.color}55;padding:6px 10px;font-size:13px;gap:6px">
-                ${c.icon} ${escapeHtml(c.name)}
+                ${escapeHtml(c.icon)} ${escapeHtml(c.name)}
                 <small class="muted">(${c.type === 'income' ? 'دخل' : 'مصروف'})</small>
                 ${!c.id.startsWith('exp_') && !c.id.startsWith('inc_') ? `<button style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${c.id}">✕</button>` : ''}
               </span>`
@@ -984,7 +986,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
   const buildCategoryOptions = (type) =>
     state.categories
       .filter((c) => c.type === type)
-      .map((c) => `<option value="${c.id}" ${editTx?.categoryId === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.name)}</option>`)
+      .map((c) => `<option value="${c.id}" ${editTx?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
       .join('');
 
   const walletOptions = (selectedId) =>
@@ -1043,7 +1045,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         <div id="tx-receipt-preview-wrap">
           ${
             receiptDataUrl
-              ? `<img src="${receiptDataUrl}" class="receipt-preview" /><br/><button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" id="remove-receipt-btn">حذف الصورة</button>`
+              ? `<img src="${escapeHtml(receiptDataUrl)}" class="receipt-preview" /><br/><button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" id="remove-receipt-btn">حذف الصورة</button>`
               : ''
           }
         </div>
@@ -1095,7 +1097,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       if (!file) return;
       try {
         receiptDataUrl = await compressReceiptImage(file);
-        previewWrap.innerHTML = `<img src="${receiptDataUrl}" class="receipt-preview" /><br/><button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" id="remove-receipt-btn">حذف الصورة</button>`;
+        previewWrap.innerHTML = `<img src="${escapeHtml(receiptDataUrl)}" class="receipt-preview" /><br/><button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" id="remove-receipt-btn">حذف الصورة</button>`;
         bindRemove();
       } catch {
         showToast('تعذر قراءة الصورة');
@@ -1205,7 +1207,7 @@ export function openBudgetModal(ctx, editBudget = null) {
       <div class="form-group">
         <label class="form-label">التصنيف *</label>
         <select class="select" id="b-cat">
-          ${expCats.map((c) => `<option value="${c.id}" ${editBudget?.categoryId === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.name)}</option>`).join('')}
+          ${expCats.map((c) => `<option value="${c.id}" ${editBudget?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`).join('')}
         </select>
       </div>
       <div class="form-row">
@@ -1476,7 +1478,7 @@ export function openRecurringModal(ctx) {
         <div class="form-group">
           <label class="form-label">التصنيف</label>
           <select class="select" id="r-cat">
-            ${state.categories.map((c) => `<option value="${c.id}">${c.icon} ${escapeHtml(c.name)}</option>`).join('')}
+            ${state.categories.map((c) => `<option value="${c.id}">${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group">
