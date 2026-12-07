@@ -37,13 +37,21 @@ html[data-theme="light"] {
   -webkit-tap-highlight-color: transparent;
 }
 
+html {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   font-family: var(--font-family);
   background: var(--bg);
   color: var(--text);
   min-height: 100vh;
+  max-width: 100%;
   overflow-x: hidden;
+  overflow-x: clip;
   line-height: 1.55;
 }
 
@@ -60,6 +68,10 @@ button, input, select, textarea {
 .app-shell {
   display: flex;
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .sidebar {
@@ -318,6 +330,8 @@ button, input, select, textarea {
   border-radius: var(--radius);
   padding: 18px;
   box-shadow: var(--shadow);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-header {
@@ -325,6 +339,7 @@ button, input, select, textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
 
@@ -356,6 +371,16 @@ button, input, select, textarea {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.grid-2 > *,
+.grid-3 > *,
+.grid-4 > *,
+.stat-card > div,
+.insight-item > div {
+  min-width: 0;
 }
 
 /* Hero Balance Card */
@@ -1088,18 +1113,23 @@ button, input, select, textarea {
 @media (max-width: 768px) {
   .sidebar, .desktop-only { display: none; }
   .mobile-logo { display: inline; }
-  .topbar { padding: 12px 14px; }
-  .app-content { padding: 14px 14px 96px; }
-  .grid-2, .grid-3, .form-row { grid-template-columns: 1fr; }
-  .hero-balance { font-size: 28px; }
+  .topbar { padding: 10px 12px; gap: 8px; flex-wrap: wrap; }
+  .topbar-right { gap: 8px; min-width: 0; flex: 1; }
+  .month-label { min-width: 84px; font-size: 12px; }
+  .app-content { padding: 14px 12px 96px; max-width: 100%; }
+  .grid-2, .grid-3, .form-row { grid-template-columns: minmax(0, 1fr); }
+  .hero-card { padding: 18px; }
+  .hero-balance { font-size: 28px; word-break: break-word; }
 
   .bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
     bottom: 0;
     left: 0;
     right: 0;
+    width: 100%;
+    max-width: 100vw;
     background: var(--bg-elev);
     border-top: 1px solid var(--border);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
@@ -1315,5 +1345,65 @@ button, input, select, textarea {
   .ledger-summary-box {
     grid-template-columns: 1fr;
     text-align: right;
+  }
+}
+
+/* Mobile <= 600px overflow prevention */
+@media (max-width: 600px) {
+  .grid-2,
+  .grid-3,
+  .grid-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card {
+    padding: 14px;
+  }
+
+  .stat-card {
+    padding: 13px;
+    gap: 12px;
+  }
+
+  .stat-value {
+    font-size: 18px;
+    overflow-wrap: anywhere;
+  }
+
+  .tx-row {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 11px 12px;
+  }
+
+  .tx-main {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .tx-title {
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .tx-right {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .tx-amount {
+    margin-left: auto;
+  }
+
+  .hero-actions {
+    gap: 8px;
+  }
+
+  .hero-btn {
+    flex: 1 1 calc(50% - 4px);
+    text-align: center;
+    padding: 9px 10px;
   }
 }
