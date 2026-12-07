@@ -1407,3 +1407,8 @@ button, input, select, textarea {
     padding: 9px 10px;
   }
 }
+
+.segmented button.active.dbt {
+  background: var(--warn);
+  color: #0b1120;
+}
