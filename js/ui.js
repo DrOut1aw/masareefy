@@ -257,7 +257,7 @@ export function renderDashboard(ctx) {
                   .map(
                     (b) => `
                     <div style="margin-bottom:12px">
-                      <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:700">
                         <span>${escapeHtml(b.category.icon)} ${escapeHtml(b.category.name)}</span>
                         <span>${formatMoney(b.spent, currency, hide)} / ${formatMoney(b.limitAmount, currency, hide)} (${b.pct}%)</span>
                       </div>
@@ -297,14 +297,14 @@ export function renderDashboard(ctx) {
                     const pct = Math.min(100, Math.round(((g.currentAmount || 0) / (g.targetAmount || 1)) * 100));
                     return `
                       <div style="margin-bottom:14px">
-                        <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;font-weight:700">
                           <span>${escapeHtml(g.icon || '🎯')} ${escapeHtml(g.name)}</span>
                           <span>${pct}%</span>
                         </div>
                         <div class="progress-track">
                           <div class="progress-fill" style="width:${pct}%;background:${g.color || 'var(--accent)'}"></div>
                         </div>
-                        <div style="display:flex;justify-content:space-between;font-size:12px" class="muted">
+                        <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px" class="muted">
                           <span>المدخر: ${formatMoney(g.currentAmount, g.currency || currency, hide)}</span>
                           <span>الهدف: ${formatMoney(g.targetAmount, g.currency || currency, hide)}</span>
                         </div>
