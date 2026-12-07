@@ -15,6 +15,13 @@ export function computeWalletBalances(state) {
       if (map.has(tx.walletId)) map.set(tx.walletId, map.get(tx.walletId) - amt);
       const received = Number(tx.receivedAmount) || amt;
       if (map.has(tx.toWalletId)) map.set(tx.toWalletId, map.get(tx.toWalletId) + received);
+    } else if (tx.type === 'debt') {
+      const dir = tx.debtDirection;
+      if (dir === 'lend' || dir === 'repay_out') {
+        if (map.has(tx.walletId)) map.set(tx.walletId, map.get(tx.walletId) - amt);
+      } else if (dir === 'borrow' || dir === 'repay_in') {
+        if (map.has(tx.walletId)) map.set(tx.walletId, map.get(tx.walletId) + amt);
+      }
     }
   }
   return map;

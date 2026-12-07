@@ -10,6 +10,7 @@ import {
 } from './defaults.js';
 import {
   db,
+  deleteDebtWithLink,
   hashPin,
   importFullBackup,
   resetAllData,
@@ -105,6 +106,13 @@ export function applyVisualSettings(settings) {
 
 /* ==================== RENDERERS ==================== */
 
+const DEBT_DIR_META = {
+  lend: { label: 'أقرضت / أعطيت', short: 'لي عنده', walletOut: true },
+  borrow: { label: 'استلفت / أخذت', short: 'عليّ له', walletOut: false },
+  repay_in: { label: 'استلمت سداد دين', short: 'سداد منه', walletOut: false },
+  repay_out: { label: 'سددت دين', short: 'سداد له', walletOut: true }
+};
+
 function renderTxRow(tx, state, currency) {
   const hide = !!state.settings.hideBalances;
   const cat = state.categories.find((c) => c.id === tx.categoryId);
@@ -114,32 +122,54 @@ function renderTxRow(tx, state, currency) {
 
   const isInc = tx.type === 'income';
   const isTrf = tx.type === 'transfer';
-  const icon = isTrf ? '⇄' : cat?.icon || '📦';
-  const bg = isTrf ? 'rgba(56, 189, 248, 0.16)' : `${cat?.color || '#64748b'}26`;
-  const title = isTrf
-    ? `تحويل: ${w?.name || 'محفظة'} ← ${toW?.name || 'محفظة'}`
-    : cat?.name || 'معاملة';
-  const sign = isInc ? '+' : isTrf ? '' : '-';
-  const amtClass = isInc ? 'text-inc' : isTrf ? 'text-trf' : 'text-exp';
+  const isDebt = tx.type === 'debt';
+  const debtMeta = isDebt ? DEBT_DIR_META[tx.debtDirection] || DEBT_DIR_META.lend : null;
+  const contact = isDebt ? (state.contacts || []).find((c) => c.id === tx.contactId) : null;
+  const contactName = contact?.name || tx.personName || 'جهة اتصال';
+
+  const icon = isDebt ? '🤝' : isTrf ? '⇄' : cat?.icon || '📦';
+  const bg = isDebt
+    ? 'rgba(245, 158, 11, 0.16)'
+    : isTrf
+      ? 'rgba(56, 189, 248, 0.16)'
+      : `${cat?.color || '#64748b'}26`;
+  const title = isDebt
+    ? `🤝 دين: ${contactName}`
+    : isTrf
+      ? `تحويل: ${w?.name || 'محفظة'} ← ${toW?.name || 'محفظة'}`
+      : cat?.name || 'معاملة';
+  const sign = isDebt ? (debtMeta.walletOut ? '-' : '+') : isInc ? '+' : isTrf ? '' : '-';
+  const amtClass = isDebt
+    ? debtMeta.walletOut
+      ? 'text-exp'
+      : 'text-inc'
+    : isInc
+      ? 'text-inc'
+      : isTrf
+        ? 'text-trf'
+        : 'text-exp';
 
   return `
     <div class="tx-row">
       <div class="tx-main">
         <div class="tx-cat-icon" style="background:${bg}">${escapeHtml(icon)}</div>
         <div class="tx-info">
-          <div class="tx-title">${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}</div>
+          <div class="tx-title">
+            ${isDebt ? `<span class="badge badge-warn" style="margin-left:6px">${escapeHtml(debtMeta.label)}</span>` : ''}
+            ${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}
+          </div>
           <div class="tx-meta">
-            <span>${tx.date}</span>
-            ${w ? `<span>• ${w.icon} ${escapeHtml(w.name)}</span>` : ''}
-            ${tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
-            ${tx.receiptImage ? `<button class="receipt-pill" data-view-receipt="${tx.id}">📎 فاتورة</button>` : ''}
+            <span>${escapeHtml(tx.date)}</span>
+            ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : ''}
+            ${!isDebt && tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
+            ${tx.receiptImage ? `<button class="receipt-pill" data-view-receipt="${escapeHtml(tx.id)}">📎 فاتورة</button>` : ''}
           </div>
         </div>
       </div>
       <div class="tx-right">
         <div class="tx-amount ${amtClass}">${sign}${formatMoney(tx.amount, txCurr, hide)}</div>
-        <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-edit-tx="${tx.id}" title="تعديل">✏️</button>
-        <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-del-tx="${tx.id}" title="حذف">🗑️</button>
+        <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-edit-tx="${escapeHtml(tx.id)}" title="تعديل">✏️</button>
+        <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-del-tx="${escapeHtml(tx.id)}" title="حذف">🗑️</button>
       </div>
     </div>
   `;
@@ -369,6 +399,7 @@ export function renderTransactions(ctx) {
             <option value="expense" ${filters.type === 'expense' ? 'selected' : ''}>مصاريف</option>
             <option value="income" ${filters.type === 'income' ? 'selected' : ''}>دخل</option>
             <option value="transfer" ${filters.type === 'transfer' ? 'selected' : ''}>تحويلات</option>
+            <option value="debt" ${filters.type === 'debt' ? 'selected' : ''}>ديون وسلف</option>
           </select>
           <select id="tx-filter-wallet" class="select" style="flex:1;min-width:140px">
             <option value="all">كل المحافظ</option>
@@ -512,9 +543,9 @@ export function computeContactLedger(contact, state) {
   const today = todayISO();
 
   let owedToMeTotal = 0;
-  let owedToMeRemaining = 0;
+  let owedToMeNet = 0;
   let iOweTotal = 0;
-  let iOweRemaining = 0;
+  let iOweNet = 0;
   let overdueCount = 0;
   const entries = [];
 
@@ -523,12 +554,44 @@ export function computeContactLedger(contact, state) {
     const paid = Number(d.paidAmount) || 0;
     const rem = Math.max(0, total - paid);
 
+    if (d.debtDirection === 'repay_in') {
+      owedToMeNet -= total;
+      entries.push({
+        date: d.startDate || today,
+        kind: 'received_payment',
+        label: 'سداد مستلم منه',
+        amount: total,
+        note: d.note || '',
+        dueDate: '',
+        debtId: d.id,
+        linkedTxId: d.linkedTxId || '',
+        canDelete: true
+      });
+      continue;
+    }
+
+    if (d.debtDirection === 'repay_out') {
+      iOweNet -= total;
+      entries.push({
+        date: d.startDate || today,
+        kind: 'paid_payment',
+        label: 'سداد مدفوع له',
+        amount: total,
+        note: d.note || '',
+        dueDate: '',
+        debtId: d.id,
+        linkedTxId: d.linkedTxId || '',
+        canDelete: true
+      });
+      continue;
+    }
+
     if (d.type === 'owed_to_me') {
       owedToMeTotal += total;
-      owedToMeRemaining += rem;
+      owedToMeNet += rem;
     } else {
       iOweTotal += total;
-      iOweRemaining += rem;
+      iOweNet += rem;
     }
 
     if (d.status !== 'settled' && rem > 0 && d.dueDate && d.dueDate < today) {
@@ -544,7 +607,8 @@ export function computeContactLedger(contact, state) {
       note: d.note || '',
       dueDate: d.dueDate || '',
       debtId: d.id,
-      isPayment: false
+      linkedTxId: d.linkedTxId || '',
+      canDelete: true
     });
 
     const payments = Array.isArray(d.payments) ? d.payments : [];
@@ -560,7 +624,7 @@ export function computeContactLedger(contact, state) {
         amount: pAmt,
         note: p.note || '',
         debtId: d.id,
-        isPayment: true
+        canDelete: false
       });
     }
 
@@ -572,13 +636,15 @@ export function computeContactLedger(contact, state) {
         amount: paid - paymentsSum,
         note: 'مدفوع عند التسجيل',
         debtId: d.id,
-        isPayment: true
+        canDelete: false
       });
     }
   }
 
   entries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  const net = owedToMeRemaining - iOweRemaining;
+  const net = owedToMeNet - iOweNet;
+  const owedToMeRemaining = Math.max(0, owedToMeNet);
+  const iOweRemaining = Math.max(0, iOweNet);
 
   return {
     debts,
@@ -1145,17 +1211,29 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
   const { state, refresh } = ctx;
   let currentType = editTx ? editTx.type : initialType;
   let receiptDataUrl = editTx?.receiptImage || '';
+  const contacts = state.contacts || [];
+  const defaultDebtDir = editTx?.debtDirection || 'lend';
 
   const buildCategoryOptions = (type) =>
     state.categories
       .filter((c) => c.type === type)
-      .map((c) => `<option value="${c.id}" ${editTx?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
+      .map((c) => `<option value="${escapeHtml(c.id)}" ${editTx?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
       .join('');
 
   const walletOptions = (selectedId) =>
     state.wallets
-      .map((w) => `<option value="${w.id}" ${selectedId === w.id ? 'selected' : ''}>${w.icon} ${escapeHtml(w.name)} (${w.currency})</option>`)
+      .map((w) => `<option value="${escapeHtml(w.id)}" ${selectedId === w.id ? 'selected' : ''}>${escapeHtml(w.icon)} ${escapeHtml(w.name)} (${escapeHtml(w.currency)})</option>`)
       .join('');
+
+  const buildContactOptions = (list, selectedId) => {
+    if (!list.length) return `<option value="">-- أضف جهة اتصال أولاً --</option>`;
+    return list
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>👤 ${escapeHtml(c.name)}${c.phone ? ` (${escapeHtml(c.phone)})` : ''}</option>`
+      )
+      .join('');
+  };
 
   const html = `
     <form id="tx-form">
@@ -1163,6 +1241,45 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         <button type="button" data-t="expense" class="${currentType === 'expense' ? 'active exp' : ''}">مصروف</button>
         <button type="button" data-t="income" class="${currentType === 'income' ? 'active inc' : ''}">دخل</button>
         <button type="button" data-t="transfer" class="${currentType === 'transfer' ? 'active trf' : ''}">تحويل</button>
+        <button type="button" data-t="debt" class="${currentType === 'debt' ? 'active dbt' : ''}">🤝 دين / سلفة</button>
+      </div>
+
+      <div id="tx-debt-group" class="${currentType === 'debt' ? '' : 'hidden'}">
+        <div class="form-group">
+          <label class="form-label">اتجاه الدين *</label>
+          <select class="select" id="tx-debt-dir">
+            <option value="lend" ${defaultDebtDir === 'lend' ? 'selected' : ''}>أقرضت / أعطيت مبلغ (لي عنده — يخصم من المحفظة)</option>
+            <option value="borrow" ${defaultDebtDir === 'borrow' ? 'selected' : ''}>استلفت / أخذت مبلغ (عليّ له — يضاف للمحفظة)</option>
+            <option value="repay_in" ${defaultDebtDir === 'repay_in' ? 'selected' : ''}>استلمت سداد دين (منه — يضاف للمحفظة)</option>
+            <option value="repay_out" ${defaultDebtDir === 'repay_out' ? 'selected' : ''}>سددت دين (له — يخصم من المحفظة)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <label class="form-label" style="margin:0">جهة الاتصال *</label>
+            <button type="button" class="btn btn-soft btn-sm" id="tx-toggle-quick-contact">+ جهة اتصال جديدة</button>
+          </div>
+          <select class="select" id="tx-debt-contact">
+            ${buildContactOptions(contacts, editTx?.contactId || contacts[0]?.id || '')}
+          </select>
+        </div>
+
+        <div id="tx-quick-contact-box" class="hidden" style="padding:12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;margin-bottom:14px">
+          <div style="font-weight:700;font-size:13px;margin-bottom:8px">إضافة جهة اتصال سريعة</div>
+          <div class="form-row">
+            <div class="form-group" style="margin-bottom:8px">
+              <input class="input" id="tx-qc-name" placeholder="الاسم *" />
+            </div>
+            <div class="form-group" style="margin-bottom:8px">
+              <input type="tel" class="input" id="tx-qc-phone" placeholder="الهاتف (اختياري)" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn btn-outline btn-sm" id="tx-qc-cancel">إلغاء</button>
+            <button type="button" class="btn btn-primary btn-sm" id="tx-qc-save">حفظ واختيار</button>
+          </div>
+        </div>
       </div>
 
       <div class="form-row">
@@ -1185,7 +1302,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           <label class="form-label">إلى محفظة</label>
           <select class="select" id="tx-towallet">${walletOptions(editTx?.toWalletId || state.wallets[1]?.id || state.wallets[0]?.id)}</select>
         </div>
-        <div class="form-group ${currentType === 'transfer' ? 'hidden' : ''}" id="tx-cat-group">
+        <div class="form-group ${currentType === 'transfer' || currentType === 'debt' ? 'hidden' : ''}" id="tx-cat-group">
           <label class="form-label">التصنيف</label>
           <select class="select" id="tx-category">${buildCategoryOptions(currentType === 'income' ? 'income' : 'expense')}</select>
         </div>
@@ -1194,9 +1311,9 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">ملاحظة</label>
-          <input type="text" class="input" id="tx-note" placeholder="مثلاً: غداء، فاتورة كهرباء..." value="${escapeHtml(editTx?.note || '')}" />
+          <input type="text" class="input" id="tx-note" placeholder="مثلاً: غداء، سلفة، فاتورة كهرباء..." value="${escapeHtml(editTx?.note || '')}" />
         </div>
-        <div class="form-group">
+        <div class="form-group ${currentType === 'debt' ? 'hidden' : ''}" id="tx-person-group">
           <label class="form-label">الشخص / الجهة (اختياري)</label>
           <input type="text" class="input" id="tx-person" placeholder="اسم الشخص أو المتجر" value="${escapeHtml(editTx?.personName || '')}" />
         </div>
@@ -1219,28 +1336,85 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
   `;
 
   openModal(editTx ? 'تعديل معاملة' : 'إضافة معاملة جديدة', html, (body) => {
+    let localContacts = [...contacts];
     const seg = body.querySelector('#tx-type-seg');
     const catGroup = body.querySelector('#tx-cat-group');
     const toWGroup = body.querySelector('#tx-towallet-group');
+    const debtGroup = body.querySelector('#tx-debt-group');
+    const personGroup = body.querySelector('#tx-person-group');
     const walletLabel = body.querySelector('#tx-wallet-label');
     const catSelect = body.querySelector('#tx-category');
+    const debtContactSelect = body.querySelector('#tx-debt-contact');
+    const qcBox = body.querySelector('#tx-quick-contact-box');
 
     seg.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-t]');
       if (!btn) return;
       currentType = btn.dataset.t;
       seg.querySelectorAll('button').forEach((b) => (b.className = ''));
-      btn.className = `active ${currentType === 'expense' ? 'exp' : currentType === 'income' ? 'inc' : 'trf'}`;
+      const cls =
+        currentType === 'expense'
+          ? 'exp'
+          : currentType === 'income'
+            ? 'inc'
+            : currentType === 'debt'
+              ? 'dbt'
+              : 'trf';
+      btn.className = `active ${cls}`;
+
       if (currentType === 'transfer') {
         catGroup.classList.add('hidden');
+        debtGroup.classList.add('hidden');
         toWGroup.classList.remove('hidden');
+        personGroup.classList.remove('hidden');
         walletLabel.textContent = 'من محفظة';
-      } else {
-        catGroup.classList.remove('hidden');
+      } else if (currentType === 'debt') {
+        catGroup.classList.add('hidden');
         toWGroup.classList.add('hidden');
+        personGroup.classList.add('hidden');
+        debtGroup.classList.remove('hidden');
+        walletLabel.textContent = 'المحفظة';
+      } else {
+        debtGroup.classList.add('hidden');
+        toWGroup.classList.add('hidden');
+        catGroup.classList.remove('hidden');
+        personGroup.classList.remove('hidden');
         walletLabel.textContent = 'المحفظة';
         catSelect.innerHTML = buildCategoryOptions(currentType);
       }
+    });
+
+    body.querySelector('#tx-toggle-quick-contact').addEventListener('click', () => {
+      qcBox.classList.toggle('hidden');
+      if (!qcBox.classList.contains('hidden')) {
+        body.querySelector('#tx-qc-name').focus();
+      }
+    });
+    body.querySelector('#tx-qc-cancel').addEventListener('click', () => {
+      qcBox.classList.add('hidden');
+    });
+    body.querySelector('#tx-qc-save').addEventListener('click', async () => {
+      const name = body.querySelector('#tx-qc-name').value.trim();
+      const phone = body.querySelector('#tx-qc-phone').value.trim();
+      if (!name) {
+        showToast('أدخل اسم جهة الاتصال');
+        return;
+      }
+      const newContact = {
+        id: uid('cnt'),
+        name,
+        phone,
+        note: '',
+        createdAt: new Date().toISOString()
+      };
+      await db.put('contacts', newContact);
+      localContacts.push(newContact);
+      localContacts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+      debtContactSelect.innerHTML = buildContactOptions(localContacts, newContact.id);
+      body.querySelector('#tx-qc-name').value = '';
+      body.querySelector('#tx-qc-phone').value = '';
+      qcBox.classList.add('hidden');
+      showToast('تمت إضافة جهة الاتصال ✓');
     });
 
     const previewWrap = body.querySelector('#tx-receipt-preview-wrap');
@@ -1282,8 +1456,70 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         return;
       }
 
+      const txId = editTx ? editTx.id : uid('tx');
+
+      if (currentType === 'debt') {
+        const contactId = debtContactSelect.value;
+        const contact = localContacts.find((c) => c.id === contactId);
+        if (!contact) {
+          showToast('اختر جهة اتصال أو أضف جهة اتصال جديدة أولاً');
+          return;
+        }
+        const debtDirection = body.querySelector('#tx-debt-dir').value;
+        const debtId = editTx?.linkedDebtId || uid('d');
+        const existingDebt = editTx?.linkedDebtId ? await db.get('debts', editTx.linkedDebtId) : null;
+        const walletObj = state.wallets.find((w) => w.id === walletId);
+
+        const txItem = {
+          id: txId,
+          type: 'debt',
+          debtDirection,
+          contactId: contact.id,
+          linkedDebtId: debtId,
+          amount,
+          date,
+          walletId,
+          toWalletId: null,
+          categoryId: null,
+          note,
+          personName: contact.name,
+          receiptImage: receiptDataUrl || '',
+          createdAt: editTx?.createdAt || new Date().toISOString()
+        };
+
+        const debtItem = {
+          id: debtId,
+          contactId: contact.id,
+          linkedTxId: txId,
+          debtDirection,
+          type: debtDirection === 'lend' || debtDirection === 'repay_out' ? 'owed_to_me' : 'i_owe',
+          personName: contact.name,
+          phone: contact.phone || '',
+          totalAmount: amount,
+          paidAmount: 0,
+          currency: walletObj?.currency || state.settings.defaultCurrency,
+          startDate: date,
+          dueDate: existingDebt?.dueDate || '',
+          note,
+          payments: existingDebt?.payments || [],
+          status: 'active'
+        };
+
+        await db.put('transactions', txItem);
+        await db.put('debts', debtItem);
+        closeModal();
+        showToast(editTx ? 'تم تحديث معاملة الدين والدفتر بنجاح 🤝' : 'تم تسجيل الدين وربطه بكشف الحساب 🤝');
+        await refresh();
+        return;
+      }
+
+      // If previously a linked debt transaction and changed to expense/income/transfer, clean up linked debt
+      if (editTx?.linkedDebtId) {
+        await db.delete('debts', editTx.linkedDebtId);
+      }
+
       const item = {
-        id: editTx ? editTx.id : uid('tx'),
+        id: txId,
         type: currentType,
         amount,
         date,
@@ -1628,9 +1864,16 @@ export function openDebtModal(ctx, preselectedContactId = '', preselectedType = 
       const dueDate = body.querySelector('#d-due').value;
       const note = body.querySelector('#d-note').value.trim();
 
+      const debtId = uid('d');
+      const debtDirection = type === 'owed_to_me' ? 'lend' : 'borrow';
+      const walletId = walletSyncChk.checked ? body.querySelector('#d-wallet').value : '';
+      const linkedTxId = walletSyncChk.checked && walletId ? uid('tx') : '';
+
       const item = {
-        id: uid('d'),
+        id: debtId,
         contactId: contact.id,
+        linkedTxId,
+        debtDirection,
         type,
         personName: contact.name,
         phone: contact.phone || '',
@@ -1645,25 +1888,26 @@ export function openDebtModal(ctx, preselectedContactId = '', preselectedType = 
       };
       await db.put('debts', item);
 
-      if (walletSyncChk.checked) {
-        const walletId = body.querySelector('#d-wallet').value;
-        if (walletId) {
-          await db.put('transactions', {
-            id: uid('tx'),
-            type: type === 'owed_to_me' ? 'expense' : 'income',
-            amount: totalAmount,
-            walletId,
-            categoryId: type === 'owed_to_me' ? 'exp_installments' : 'inc_refund',
-            date: startDate,
-            personName: contact.name,
-            note:
-              note ||
-              (type === 'owed_to_me'
-                ? `مبلغ أُعطي لـ ${contact.name}`
-                : `مبلغ أُخذ من ${contact.name}`),
-            createdAt: new Date().toISOString()
-          });
-        }
+      if (linkedTxId && walletId) {
+        await db.put('transactions', {
+          id: linkedTxId,
+          type: 'debt',
+          debtDirection,
+          contactId: contact.id,
+          linkedDebtId: debtId,
+          amount: totalAmount,
+          walletId,
+          toWalletId: null,
+          categoryId: null,
+          date: startDate,
+          personName: contact.name,
+          note:
+            note ||
+            (type === 'owed_to_me'
+              ? `مبلغ أُعطي لـ ${contact.name}`
+              : `مبلغ أُخذ من ${contact.name}`),
+          createdAt: new Date().toISOString()
+        });
       }
 
       closeModal();
@@ -1742,53 +1986,39 @@ export function openContactPaymentModal(ctx, contactId, onAfterSave = null) {
       const syncWallet = syncChk.checked;
       const walletId = body.querySelector('#cp-wallet').value;
 
-      const targetType = dir === 'received' ? 'owed_to_me' : 'i_owe';
-      const openDebts = (ctx.state.debts || [])
-        .filter((d) => d.contactId === contact.id && d.type === targetType && d.status !== 'settled')
-        .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+      const debtDirection = dir === 'received' ? 'repay_in' : 'repay_out';
+      const debtId = uid('d');
+      const linkedTxId = syncWallet && walletId ? uid('tx') : '';
 
-      let remainingToApply = amt;
-      for (const d of openDebts) {
-        if (remainingToApply <= 0.0001) break;
-        const debtRem = Math.max(0, (Number(d.totalAmount) || 0) - (Number(d.paidAmount) || 0));
-        if (debtRem <= 0) continue;
-        const applyAmt = Math.min(debtRem, remainingToApply);
-        d.paidAmount = (Number(d.paidAmount) || 0) + applyAmt;
-        d.payments = Array.isArray(d.payments) ? d.payments : [];
-        d.payments.push({ date, amount: applyAmt, note: note || 'دفعة سداد' });
-        if (d.paidAmount >= (Number(d.totalAmount) || 0) - 0.0001) {
-          d.status = 'settled';
-        }
-        await db.put('debts', d);
-        remainingToApply -= applyAmt;
-      }
+      await db.put('debts', {
+        id: debtId,
+        contactId: contact.id,
+        linkedTxId,
+        debtDirection,
+        type: dir === 'received' ? 'i_owe' : 'owed_to_me',
+        personName: contact.name,
+        phone: contact.phone || '',
+        totalAmount: amt,
+        paidAmount: 0,
+        currency,
+        startDate: date,
+        dueDate: '',
+        note: note || (dir === 'received' ? 'سداد مستلم' : 'سداد مدفوع'),
+        payments: [],
+        status: 'active'
+      });
 
-      // If payment exceeds open debts of that direction, record remainder on opposite side so net is exact
-      if (remainingToApply > 0.001) {
-        await db.put('debts', {
-          id: uid('d'),
-          contactId: contact.id,
-          type: dir === 'received' ? 'i_owe' : 'owed_to_me',
-          personName: contact.name,
-          phone: contact.phone || '',
-          totalAmount: remainingToApply,
-          paidAmount: 0,
-          currency,
-          startDate: date,
-          dueDate: '',
-          note: note || 'رصيد سداد إضافي',
-          payments: [],
-          status: 'active'
-        });
-      }
-
-      if (syncWallet && walletId) {
+      if (linkedTxId && walletId) {
         await db.put('transactions', {
-          id: uid('tx'),
-          type: dir === 'received' ? 'income' : 'expense',
+          id: linkedTxId,
+          type: 'debt',
+          debtDirection,
+          contactId: contact.id,
+          linkedDebtId: debtId,
           amount: amt,
           walletId,
-          categoryId: dir === 'received' ? 'inc_refund' : 'exp_installments',
+          toWalletId: null,
+          categoryId: null,
           date,
           personName: contact.name,
           note:
@@ -1899,7 +2129,12 @@ export function openContactStatementModal(ctx, contactId) {
                             ${formatMoney(e.amount, currency, hide)}
                           </div>
                           ${
-                            !e.isPayment
+                            e.linkedTxId
+                              ? `<button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-stmt-edit-tx="${escapeHtml(e.linkedTxId)}" title="تعديل العملية">✏️</button>`
+                              : ''
+                          }
+                          ${
+                            e.canDelete
                               ? `<button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-stmt-del-debt="${escapeHtml(e.debtId)}" title="حذف العملية">🗑️</button>`
                               : ''
                           }
@@ -1927,7 +2162,7 @@ export function openContactStatementModal(ctx, contactId) {
           : `هل تريد حذف جهة الاتصال «${contact.name}»؟`;
       if (!confirm(msg)) return;
       for (const d of ledger.debts) {
-        await db.delete('debts', d.id);
+        await deleteDebtWithLink(d.id);
       }
       await db.delete('contacts', contact.id);
       closeModal();
@@ -1961,10 +2196,17 @@ export function openContactStatementModal(ctx, contactId) {
       }
     });
 
+    body.querySelectorAll('[data-stmt-edit-tx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tx = (ctx.state.transactions || []).find((t) => t.id === btn.dataset.stmtEditTx);
+        if (tx) openTransactionModal(ctx, 'debt', tx);
+      });
+    });
+
     body.querySelectorAll('[data-stmt-del-debt]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm('هل تريد حذف هذه العملية من كشف الحساب؟')) return;
-        await db.delete('debts', btn.dataset.stmtDelDebt);
+        if (!confirm('هل تريد حذف هذه العملية من كشف الحساب (والمعاملة المرتبطة بها إن وجدت)؟')) return;
+        await deleteDebtWithLink(btn.dataset.stmtDelDebt);
         showToast('تم حذف العملية');
         await refresh();
         reopen(contact.id);

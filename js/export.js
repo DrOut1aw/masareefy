@@ -16,7 +16,13 @@ function triggerDownload(blob, filename) {
 export function exportTransactionsCSV(state, filteredTx = null) {
   const list = filteredTx || state.transactions;
   const headers = ['التاريخ', 'النوع', 'التصنيف', 'المحفظة', 'إلى محفظة', 'المبلغ', 'الشخص/الجهة', 'ملاحظات'];
-  const typeMap = { expense: 'مصروف', income: 'دخل', transfer: 'تحويل' };
+  const typeMap = { expense: 'مصروف', income: 'دخل', transfer: 'تحويل', debt: 'دين / سلفة' };
+  const debtDirMap = {
+    lend: 'أقرضت / أعطيت (لي)',
+    borrow: 'استلفت / أخذت (عليّ)',
+    repay_in: 'استلمت سداد دين',
+    repay_out: 'سددت دين'
+  };
 
   const escapeCSV = (val) => {
     const s = String(val ?? '').replace(/"/g, '""');
@@ -30,7 +36,13 @@ export function exportTransactionsCSV(state, filteredTx = null) {
     return [
       t.date || '',
       typeMap[t.type] || t.type,
-      cat ? cat.name : t.type === 'transfer' ? 'تحويل بين المحافظ' : 'أخرى',
+      cat
+        ? cat.name
+        : t.type === 'transfer'
+          ? 'تحويل بين المحافظ'
+          : t.type === 'debt'
+            ? debtDirMap[t.debtDirection] || 'دين / سلفة'
+            : 'أخرى',
       w ? `${w.name} (${w.currency})` : '',
       toW ? `${toW.name} (${toW.currency})` : '',
       t.amount,
@@ -60,15 +72,29 @@ export function printMonthlyReport(state, monthKey) {
     .map((t) => {
       const cat = state.categories.find((c) => c.id === t.categoryId);
       const w = state.wallets.find((x) => x.id === t.walletId);
-      const typeLabel = t.type === 'income' ? 'دخل' : t.type === 'expense' ? 'مصروف' : 'تحويل';
+      const typeLabel =
+        t.type === 'income'
+          ? 'دخل'
+          : t.type === 'expense'
+            ? 'مصروف'
+            : t.type === 'debt'
+              ? 'دين / سلفة'
+              : 'تحويل';
+      const debtOut = t.type === 'debt' && (t.debtDirection === 'lend' || t.debtDirection === 'repay_out');
+      const amtColor =
+        t.type === 'income' || (t.type === 'debt' && !debtOut)
+          ? '#059669'
+          : t.type === 'expense' || debtOut
+            ? '#e11d48'
+            : '#2563eb';
       return `
         <tr>
           <td>${t.date}</td>
           <td>${typeLabel}</td>
-          <td>${cat ? cat.name : 'تحويل'}</td>
+          <td>${cat ? cat.name : t.type === 'debt' ? (t.personName || 'دين / سلفة') : 'تحويل'}</td>
           <td>${w ? w.name : '-'}</td>
           <td>${t.note || '-'}</td>
-          <td style="font-weight:700;color:${t.type === 'income' ? '#059669' : t.type === 'expense' ? '#e11d48' : '#2563eb'}">${formatMoney(t.amount, w?.currency || currency)}</td>
+          <td style="font-weight:700;color:${amtColor}">${formatMoney(t.amount, w?.currency || currency)}</td>
         </tr>`;
     })
     .join('');

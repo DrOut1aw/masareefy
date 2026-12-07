@@ -462,3 +462,39 @@ export async function hashPin(pin) {
   }
   return btoa(`masareefy_${pin}`);
 }
+
+let linkedOpActive = false;
+
+export async function deleteTransactionWithLink(txId) {
+  if (linkedOpActive || !txId) return;
+  linkedOpActive = true;
+  try {
+    const tx = await db.get('transactions', txId);
+    await db.delete('transactions', txId);
+    if (tx?.linkedDebtId) {
+      const linkedDebt = await db.get('debts', tx.linkedDebtId);
+      if (linkedDebt) {
+        await db.delete('debts', tx.linkedDebtId);
+      }
+    }
+  } finally {
+    linkedOpActive = false;
+  }
+}
+
+export async function deleteDebtWithLink(debtId) {
+  if (linkedOpActive || !debtId) return;
+  linkedOpActive = true;
+  try {
+    const debt = await db.get('debts', debtId);
+    await db.delete('debts', debtId);
+    if (debt?.linkedTxId) {
+      const linkedTx = await db.get('transactions', debt.linkedTxId);
+      if (linkedTx) {
+        await db.delete('transactions', debt.linkedTxId);
+      }
+    }
+  } finally {
+    linkedOpActive = false;
+  }
+}

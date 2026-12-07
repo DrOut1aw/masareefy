@@ -1,6 +1,8 @@
 import { currentMonthKey, todayISO, uid } from './defaults.js';
 import {
   db,
+  deleteDebtWithLink,
+  deleteTransactionWithLink,
   hashPin,
   initDatabase,
   loadAllState,
@@ -169,8 +171,12 @@ function bindDynamicEvents(root) {
 
   root.querySelectorAll('[data-del-tx]').forEach((el) => {
     el.addEventListener('click', async () => {
-      if (!confirm('هل تريد حذف هذه المعاملة؟')) return;
-      await db.delete('transactions', el.dataset.delTx);
+      const tx = ctx.state.transactions.find((t) => t.id === el.dataset.delTx);
+      const msg = tx?.linkedDebtId
+        ? 'هل تريد حذف هذه المعاملة وسجل الدين المرتبط بها في كشف الحساب؟'
+        : 'هل تريد حذف هذه المعاملة؟';
+      if (!confirm(msg)) return;
+      await deleteTransactionWithLink(el.dataset.delTx);
       showToast('تم حذف المعاملة');
       await refresh();
     });
@@ -288,8 +294,8 @@ function bindDynamicEvents(root) {
   });
   root.querySelectorAll('[data-del-debt]').forEach((el) => {
     el.addEventListener('click', async () => {
-      if (!confirm('حذف هذا السجل؟')) return;
-      await db.delete('debts', el.dataset.delDebt);
+      if (!confirm('حذف هذا السجل (والمعاملة المرتبطة به إن وجدت)؟')) return;
+      await deleteDebtWithLink(el.dataset.delDebt);
       showToast('تم الحذف');
       await refresh();
     });
