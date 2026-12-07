@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS } from './defaults.js';
 import { DEFAULT_FIREBASE_CONFIG } from './firebase-config.js';
 
 const FIREBASE_SDK_VERSION = '10.14.1';
+const APP_CHECK_SITE_KEY = '6LdVaUEuAAAAAKsG0G7mt6BKemFP3QCn9Vrkrret';
 const CONFIG_STORAGE_KEY = 'masareefy_firebase_config';
 const DEVICE_ID_KEY = 'masareefy_device_id';
 const LAST_SYNC_KEY = 'masareefy_last_sync';
@@ -74,8 +75,8 @@ export function getSavedFirebaseConfig() {
 }
 
 /**
- * Parses either strict JSON or a JavaScript object literal copied directly
- * from Firebase Console (e.g. `const firebaseConfig = { apiKey: "..." };`).
+- Parses either strict JSON or a JavaScript object literal copied directly
+- from Firebase Console (e.g. `const firebaseConfig = { apiKey: "..." };`).
  */
 export function parseFirebaseConfigInput(rawText) {
   if (!rawText || !rawText.trim()) {
@@ -159,12 +160,13 @@ export function getCloudStatus() {
 async function loadFirebaseSDK() {
   if (fbModules) return fbModules;
   const base = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
-  const [appMod, authMod, fsMod] = await Promise.all([
+  const [appMod, authMod, fsMod, appCheckMod] = await Promise.all([
     import(`${base}/firebase-app.js`),
     import(`${base}/firebase-auth.js`),
-    import(`${base}/firebase-firestore.js`)
+    import(`${base}/firebase-firestore.js`),
+    import(`${base}/firebase-app-check.js`)
   ]);
-  fbModules = { appMod, authMod, fsMod };
+  fbModules = { appMod, authMod, fsMod, appCheckMod };
   return fbModules;
 }
 
@@ -214,7 +216,7 @@ export async function initCloudSync() {
   }
 
   try {
-    const { appMod, authMod, fsMod } = await loadFirebaseSDK();
+    const { appMod, authMod, fsMod, appCheckMod } = await loadFirebaseSDK();
 
     const existingApps = appMod.getApps();
     if (existingApps.length > 0) {
@@ -222,6 +224,14 @@ export async function initCloudSync() {
     }
 
     fbApp = appMod.initializeApp(config);
+
+    if (APP_CHECK_SITE_KEY) {
+      appCheckMod.initializeAppCheck(fbApp, {
+        provider: new appCheckMod.ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),
+        isTokenAutoRefreshEnabled: true
+      });
+    }
+
     fbAuth = authMod.getAuth(fbApp);
     fbDb = fsMod.getFirestore(fbApp);
 
@@ -639,7 +649,7 @@ function startRealtimeListeners() {
 }
 
 /**
- * Called automatically whenever local IndexedDB changes.
+- Called automatically whenever local IndexedDB changes.
  */
 export async function handleLocalDbChange(event) {
   if (!currentUser || !fbDb) {
