@@ -1469,3 +1469,135 @@ button, input, select, textarea {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Custom Balance Card Stats, Category Reordering, Multi-Filter & Lightbox Actions */
+.custom-card-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.custom-card-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 9px;
+  min-width: 0;
+}
+
+.custom-card-stats small {
+  font-size: 11px;
+}
+
+.custom-card-stats strong {
+  font-size: 13px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.cat-order-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cat-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.cat-act-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.cat-act-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.wallet-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+
+.date-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.date-filter-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.date-filter-field .input {
+  min-width: 0;
+  flex: 1;
+}
+
+.lightbox-actions {
+  position: fixed;
+  top: 18px;
+  left: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  z-index: 205;
+  pointer-events: none;
+}
+
+.lightbox-actions > button {
+  pointer-events: auto;
+}
+
+.lightbox-close-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .cat-order-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .date-filter-field {
+    flex: 1 1 100%;
+  }
+}
