@@ -1760,3 +1760,22 @@ button, input, select, textarea {
     border-top: 1px solid var(--border);
   }
 }
+
+/* Net Badges for Noqt Tree & Headers */
+.badge-net-ok {
+  background: rgba(16, 185, 129, 0.22);
+  color: var(--income);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+}
+
+.badge-net-danger {
+  background: rgba(239, 68, 68, 0.22);
+  color: var(--danger);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+}
+
+.badge-net-neutral {
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
