@@ -11,6 +11,7 @@ import {
 import {
   db,
   deleteDebtWithLink,
+  deleteTransactionWithLink,
   hashPin,
   importFullBackup,
   resetAllData,
@@ -113,6 +114,92 @@ const DEBT_DIR_META = {
   repay_out: { label: 'سددت دين', short: 'سداد له', walletOut: true }
 };
 
+export const SUB_CYCLE_LABELS = {
+  weekly: 'أسبوعي',
+  monthly: 'شهري',
+  quarterly: 'ربع سنوي',
+  yearly: 'سنوي'
+};
+
+export function advanceSubscriptionDate(isoDate, cycle = 'monthly') {
+  const base = isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : todayISO();
+  const [y, m, d] = base.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (cycle === 'weekly') dt.setDate(dt.getDate() + 7);
+  else if (cycle === 'quarterly') dt.setMonth(dt.getMonth() + 3);
+  else if (cycle === 'yearly') dt.setFullYear(dt.getFullYear() + 1);
+  else dt.setMonth(dt.getMonth() + 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+export function computeSubscriptionStatus(sub, state) {
+  const linkedTxs = (state.transactions || [])
+    .filter((t) => t.subscriptionId === sub.id)
+    .sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+  const lastPaidDate = linkedTxs[0]?.date || '';
+  const totalPaid = linkedTxs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+
+  const todayStr = todayISO();
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const todayDt = new Date(ty, tm - 1, td);
+
+  let daysUntil = null;
+  if (sub.nextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(sub.nextDueDate)) {
+    const [dy, dm, dd] = sub.nextDueDate.split('-').map(Number);
+    const dueDt = new Date(dy, dm - 1, dd);
+    daysUntil = Math.round((dueDt - todayDt) / 86400000);
+  }
+
+  const reminderDays = Number.isFinite(Number(sub.reminderDays)) ? Number(sub.reminderDays) : 3;
+  let status = 'upcoming';
+  let badgeText = 'نشط';
+  let badgeCls = 'badge-ok';
+  let tone = 'info';
+  let isAlert = false;
+
+  if (sub.active === false) {
+    status = 'paused';
+    badgeText = 'متوقف';
+    badgeCls = 'badge-warn';
+  } else if (daysUntil !== null) {
+    if (daysUntil < 0) {
+      status = 'overdue';
+      badgeText = `متأخر ${Math.abs(daysUntil)} يوم`;
+      badgeCls = 'badge-danger';
+      tone = 'danger';
+      isAlert = true;
+    } else if (daysUntil === 0) {
+      status = 'due_today';
+      badgeText = 'مستحق اليوم';
+      badgeCls = 'badge-warn';
+      tone = 'warn';
+      isAlert = true;
+    } else if (daysUntil <= reminderDays) {
+      status = 'due_soon';
+      badgeText = `متبقي ${daysUntil} يوم`;
+      badgeCls = 'badge-warn';
+      tone = 'warn';
+      isAlert = true;
+    } else {
+      status = 'upcoming';
+      badgeText = `بعد ${daysUntil} يوم`;
+      badgeCls = 'badge-ok';
+    }
+  }
+
+  return {
+    linkedTxs,
+    lastPaidDate,
+    totalPaid,
+    daysUntil,
+    status,
+    badgeText,
+    badgeCls,
+    tone,
+    isAlert
+  };
+}
+
 function renderTxRow(tx, state, currency) {
   const hide = !!state.settings.hideBalances;
   const cat = state.categories.find((c) => c.id === tx.categoryId);
@@ -126,8 +213,11 @@ function renderTxRow(tx, state, currency) {
   const debtMeta = isDebt ? DEBT_DIR_META[tx.debtDirection] || DEBT_DIR_META.lend : null;
   const contact = isDebt ? (state.contacts || []).find((c) => c.id === tx.contactId) : null;
   const contactName = contact?.name || tx.personName || 'جهة اتصال';
+  const linkedSub = tx.subscriptionId
+    ? (state.settings?.subscriptions || []).find((s) => s.id === tx.subscriptionId)
+    : null;
 
-  const icon = isDebt ? '🤝' : isTrf ? '⇄' : cat?.icon || '📦';
+  const icon = isDebt ? '🤝' : isTrf ? '⇄' : linkedSub ? linkedSub.icon || '🔄' : cat?.icon || '📦';
   const bg = isDebt
     ? 'rgba(245, 158, 11, 0.16)'
     : isTrf
@@ -156,6 +246,7 @@ function renderTxRow(tx, state, currency) {
         <div class="tx-info">
           <div class="tx-title">
             ${isDebt ? `<span class="badge badge-warn" style="margin-left:6px">${escapeHtml(debtMeta.label)}</span>` : ''}
+            ${tx.subscriptionId ? `<span class="badge badge-info" style="margin-left:6px">🔄 اشتراك: ${escapeHtml(linkedSub ? linkedSub.name : 'اشتراك')}</span>` : ''}
             ${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}
           </div>
           <div class="tx-meta">
@@ -201,6 +292,54 @@ export function renderDashboard(ctx) {
 
   const recentTx = state.transactions.slice(0, 6);
   const activeGoals = state.goals.slice(0, 3);
+  const customCards = (state.settings.customBalanceCards || []).filter((c) => c.enabled !== false);
+  const subs = state.settings.subscriptions || [];
+  const subAlerts = subs
+    .map((sub) => ({ sub, info: computeSubscriptionStatus(sub, state) }))
+    .filter((x) => x.info.isAlert)
+    .sort((a, b) => (a.info.daysUntil ?? 999) - (b.info.daysUntil ?? 999));
+
+  const customCardsHtml =
+    customCards.length > 0
+      ? `<section class="custom-cards-grid">
+          ${customCards
+            .map((card) => {
+              const selectedWallets = state.wallets.filter((w) => (card.walletIds || []).includes(w.id));
+              const cardByCurr = new Map();
+              for (const w of selectedWallets) {
+                const b = balances.get(w.id) || 0;
+                cardByCurr.set(w.currency, (cardByCurr.get(w.currency) || 0) + b);
+              }
+              const cardPrimary = cardByCurr.has(currency)
+                ? cardByCurr.get(currency)
+                : selectedWallets.length > 0
+                  ? cardByCurr.get(selectedWallets[0].currency) || 0
+                  : 0;
+              const cardPrimaryCurr = cardByCurr.has(currency)
+                ? currency
+                : selectedWallets[0]?.currency || currency;
+              const extraCurrs = Array.from(cardByCurr.entries())
+                .filter(([c]) => c !== cardPrimaryCurr)
+                .map(([c, v]) => `<span class="badge badge-info">${formatMoney(v, c, hide)}</span>`)
+                .join(' ');
+              const walletNames = selectedWallets.map((w) => w.name).join('، ');
+              return `
+                <div class="card custom-balance-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+                    <div style="font-weight:800;font-size:15px;display:flex;align-items:center;gap:6px;min-width:0">
+                      <span>${escapeHtml(card.icon || '📊')}</span>
+                      <span style="overflow-wrap:anywhere">${escapeHtml(card.title)}</span>
+                    </div>
+                    <span class="badge badge-ok">${selectedWallets.length} محافظ</span>
+                  </div>
+                  <div class="stat-value" style="margin:4px 0 6px">${formatMoney(cardPrimary, cardPrimaryCurr, hide)}</div>
+                  ${extraCurrs ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${extraCurrs}</div>` : ''}
+                  <div class="muted" style="font-size:12px;overflow-wrap:anywhere">${selectedWallets.length ? escapeHtml(walletNames) : 'لم يتم اختيار محافظ'}</div>
+                </div>`;
+            })
+            .join('')}
+        </section>`
+      : '';
 
   return `
     <div class="stack">
@@ -216,9 +355,12 @@ export function renderDashboard(ctx) {
           <button class="hero-btn" data-open-tx="expense">➖ مصروف جديد</button>
           <button class="hero-btn" data-open-tx="income">➕ دخل جديد</button>
           <button class="hero-btn" data-open-tx="transfer">⇄ تحويل بين المحافظ</button>
+          <button class="hero-btn" data-nav="subscriptions">🔄 الاشتراكات${subAlerts.length ? ` (${subAlerts.length})` : ''}</button>
           <button class="hero-btn" data-nav="reports">📊 التحليل الذكي</button>
         </div>
       </section>
+
+      ${customCardsHtml}
 
       <section class="grid-4">
         <div class="stat-card">
@@ -258,12 +400,33 @@ export function renderDashboard(ctx) {
             <button class="btn btn-soft btn-sm" data-nav="reports">التفاصيل</button>
           </div>
           <div class="insight-list">
+            ${subAlerts
+              .map(
+                ({ sub, info }) => `
+                <div class="insight-item ${info.tone} sub-alert-item">
+                  <div class="insight-ic">${escapeHtml(sub.icon || '🔄')}</div>
+                  <div style="flex:1;min-width:0">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+                      <div class="insight-title" style="margin:0">اشتراك: ${escapeHtml(sub.name)}</div>
+                      <span class="badge ${info.badgeCls}">${escapeHtml(info.badgeText)}</span>
+                    </div>
+                    <div class="insight-text" style="margin-bottom:8px">
+                      المبلغ: <strong>${formatMoney(sub.amount, sub.currency || currency, hide)}</strong> • الاستحقاق: ${escapeHtml(sub.nextDueDate || '-')}
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-primary btn-sm" data-pay-sub="${escapeHtml(sub.id)}">💵 دفع الآن</button>
+                      <button type="button" class="btn btn-outline btn-sm" data-open-sub="${escapeHtml(sub.id)}">التفاصيل</button>
+                    </div>
+                  </div>
+                </div>`
+              )
+              .join('')}
             ${analytics.insights
               .slice(0, 3)
               .map(
                 (ins) => `
                 <div class="insight-item ${ins.tone}">
-                  <div class="insight-ic">${ins.icon}</div>
+                  <div class="insight-ic">${escapeHtml(ins.icon)}</div>
                   <div>
                     <div class="insight-title">${escapeHtml(ins.title)}</div>
                     <div class="insight-text">${escapeHtml(ins.text)}</div>
@@ -842,6 +1005,126 @@ export function renderDebts(ctx) {
   `;
 }
 
+export function renderSubscriptions(ctx) {
+  const { state } = ctx;
+  const subTab = ctx.subTab || 'all';
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const hide = !!state.settings.hideBalances;
+  const subs = state.settings.subscriptions || [];
+
+  const enriched = subs.map((sub) => ({
+    sub,
+    info: computeSubscriptionStatus(sub, state)
+  }));
+
+  const activeItems = enriched.filter((x) => x.sub.active !== false);
+  const alertItems = enriched.filter((x) => x.info.isAlert);
+
+  // Estimate monthly cost across active subscriptions
+  const monthlyEstimate = activeItems.reduce((sum, { sub }) => {
+    const amt = Number(sub.amount) || 0;
+    if (sub.cycle === 'weekly') return sum + amt * 4.33;
+    if (sub.cycle === 'quarterly') return sum + amt / 3;
+    if (sub.cycle === 'yearly') return sum + amt / 12;
+    return sum + amt;
+  }, 0);
+
+  const filtered = enriched
+    .filter(({ sub, info }) => {
+      if (subTab === 'active') return sub.active !== false;
+      if (subTab === 'due') return info.isAlert;
+      if (subTab === 'paused') return sub.active === false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.sub.active === false && b.sub.active !== false) return 1;
+      if (a.sub.active !== false && b.sub.active === false) return -1;
+      return (a.info.daysUntil ?? 9999) - (b.info.daysUntil ?? 9999);
+    });
+
+  return `
+    <div class="stack">
+      <div class="grid-2">
+        <div class="stat-card">
+          <div class="stat-icon exp">🔄</div>
+          <div>
+            <div class="stat-label">التكلفة الشهرية التقديرية (${activeItems.length} نشط)</div>
+            <div class="stat-value text-exp">${formatMoney(monthlyEstimate, currency, hide)}</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon sav">⏰</div>
+          <div>
+            <div class="stat-label">اشتراكات مستحقة قريباً أو متأخرة</div>
+            <div class="stat-value">${alertItems.length}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🔄 الاشتراكات (${subs.length})</h3>
+            <small class="muted">اضغط على أي اشتراك لعرض سجل دفعاته وتفاصيله أو تسجيل دفعة جديدة</small>
+          </div>
+          <button class="btn btn-primary btn-sm" data-action="add-subscription">+ اشتراك جديد</button>
+        </div>
+
+        <div class="tabs-row">
+          <button class="tab-pill ${subTab === 'all' ? 'active' : ''}" data-sub-tab="all">الكل (${enriched.length})</button>
+          <button class="tab-pill ${subTab === 'active' ? 'active' : ''}" data-sub-tab="active">نشطة (${activeItems.length})</button>
+          <button class="tab-pill ${subTab === 'due' ? 'active' : ''}" data-sub-tab="due">مستحقة / متأخرة (${alertItems.length})</button>
+          <button class="tab-pill ${subTab === 'paused' ? 'active' : ''}" data-sub-tab="paused">متوقفة (${enriched.length - activeItems.length})</button>
+        </div>
+
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state">لا توجد اشتراكات في هذا القسم. اضغط «+ اشتراك جديد» لإضافة اشتراك (إنترنت، نتفليكس، جيم، خدمات...).</div>`
+            : `<div class="grid-2">
+                ${filtered
+                  .map(({ sub, info }) => {
+                    const curr = sub.currency || currency;
+                    const cycleLabel = SUB_CYCLE_LABELS[sub.cycle] || 'شهري';
+                    return `
+                      <div class="card ledger-card" data-open-sub="${escapeHtml(sub.id)}">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+                          <div style="min-width:0">
+                            <div style="font-weight:800;font-size:16px">${escapeHtml(sub.icon || '🔄')} ${escapeHtml(sub.name)}</div>
+                            <div class="muted" style="font-size:12px">
+                              ${escapeHtml(cycleLabel)}${sub.note ? ` • ${escapeHtml(sub.note)}` : ''}
+                            </div>
+                          </div>
+                          <span class="badge ${info.badgeCls}">${escapeHtml(info.badgeText)}</span>
+                        </div>
+
+                        <div class="ledger-totals">
+                          <div>
+                            <small class="muted">قيمة الاشتراك</small>
+                            <strong class="text-exp">${formatMoney(sub.amount, curr, hide)}</strong>
+                          </div>
+                          <div>
+                            <small class="muted">موعد الدفع القادم</small>
+                            <strong>${escapeHtml(sub.nextDueDate || 'غير محدد')}</strong>
+                          </div>
+                        </div>
+
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
+                          <small class="muted">آخر دفعة: ${info.lastPaidDate ? escapeHtml(info.lastPaidDate) : 'لم يُدفع بعد'}</small>
+                          <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button type="button" class="btn btn-primary btn-sm" data-pay-sub="${escapeHtml(sub.id)}">💵 دفع الآن</button>
+                            <button type="button" class="btn btn-soft btn-sm" data-open-sub-btn="${escapeHtml(sub.id)}">التفاصيل</button>
+                          </div>
+                        </div>
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+}
+
 export function renderGoalsAndRecurring(ctx) {
   const { state } = ctx;
   const currency = state.settings.defaultCurrency || 'EGP';
@@ -1189,23 +1472,77 @@ export function renderSettings(ctx) {
 
       <div class="card">
         <div class="card-header">
+          <div>
+            <h3 class="card-title">📊 بطاقات المحافظ المخصصة بالرئيسية (${(s.customBalanceCards || []).length})</h3>
+            <small class="muted">أنشئ بطاقات مخصصة تعرض مجموع رصيد محافظ معينة فقط على الشاشة الرئيسية</small>
+          </div>
+          <button class="btn btn-primary btn-sm" data-action="add-balance-card">+ بطاقة مخصصة</button>
+        </div>
+        ${
+          (s.customBalanceCards || []).length === 0
+            ? `<div class="empty-state" style="padding:18px">لم تنشئ بطاقات مخصصة بعد. يمكنك مثلاً إنشاء بطاقة «السيولة الفورية» أو «مدخرات البنك».</div>`
+            : `<div class="grid-2">
+                ${(s.customBalanceCards || [])
+                  .map((card) => {
+                    const selectedNames = state.wallets
+                      .filter((w) => (card.walletIds || []).includes(w.id))
+                      .map((w) => w.name)
+                      .join('، ');
+                    const isEnabled = card.enabled !== false;
+                    return `
+                      <div class="card" style="background:var(--bg-elev);box-shadow:none;padding:14px">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                          <div style="font-weight:800;font-size:15px">${escapeHtml(card.icon || '📊')} ${escapeHtml(card.title)}</div>
+                          <span class="badge ${isEnabled ? 'badge-ok' : 'badge-warn'}">${isEnabled ? 'ظاهرة' : 'مخفية'}</span>
+                        </div>
+                        <div class="muted" style="font-size:12px;margin-bottom:10px;overflow-wrap:anywhere">
+                          المحافظ: ${selectedNames ? escapeHtml(selectedNames) : 'لا توجد محافظ مختارة'}
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+                          <button type="button" class="btn btn-outline btn-sm" data-toggle-bcard="${escapeHtml(card.id)}">${isEnabled ? '🙈 إخفاء' : '👁️ إظهار'}</button>
+                          <button type="button" class="btn btn-soft btn-sm" data-edit-bcard="${escapeHtml(card.id)}">✏️ تعديل</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-del-bcard="${escapeHtml(card.id)}">🗑️</button>
+                        </div>
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+
+      ${(() => {
+        const activeCatTab = ctx.settingsCatTab === 'income' ? 'income' : 'expense';
+        const expenseCats = state.categories.filter((c) => c.type !== 'income');
+        const incomeCats = state.categories.filter((c) => c.type === 'income');
+        const shownCats = activeCatTab === 'income' ? incomeCats : expenseCats;
+        return `
+      <div class="card">
+        <div class="card-header">
           <h3 class="card-title">🏷️ التصنيفات (${state.categories.length})</h3>
           <button class="btn btn-primary btn-sm" data-action="add-category">+ تصنيف مخصص</button>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${state.categories
+
+        <div class="tabs-row">
+          <button type="button" class="tab-pill ${activeCatTab === 'expense' ? 'active' : ''}" data-cat-tab="expense">💸 تصنيفات المصروفات (${expenseCats.length})</button>
+          <button type="button" class="tab-pill ${activeCatTab === 'income' ? 'active' : ''}" data-cat-tab="income">💰 تصنيفات الدخل (${incomeCats.length})</button>
+        </div>
+
+        <div class="cat-chip-grid">
+          ${shownCats
             .map(
               (c) => `
-              <span class="badge" style="background:${c.color}22;color:var(--text);border:1px solid ${c.color}55;padding:6px 10px;font-size:13px;gap:6px">
-                ${escapeHtml(c.icon)} ${escapeHtml(c.name)}
-                <small class="muted">(${c.type === 'income' ? 'دخل' : 'مصروف'})</small>
-                <button style="border:none;background:none;cursor:pointer;color:var(--text-muted);padding:0 3px;font-size:12px" data-edit-cat="${escapeHtml(c.id)}" title="تعديل التصنيف">✏️</button>
-                <button style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${escapeHtml(c.id)}" title="حذف التصنيف">✕</button>
+              <span class="badge cat-chip" style="background:${c.color}22;color:var(--text);border:1px solid ${c.color}55">
+                <span>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</span>
+                <span style="display:inline-flex;align-items:center;gap:2px">
+                  <button type="button" style="border:none;background:none;cursor:pointer;color:var(--text-muted);padding:0 3px;font-size:12px" data-edit-cat="${escapeHtml(c.id)}" title="تعديل التصنيف">✏️</button>
+                  <button type="button" style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${escapeHtml(c.id)}" title="حذف التصنيف">✕</button>
+                </span>
               </span>`
             )
             .join('')}
         </div>
-      </div>
+      </div>`;
+      })()}
     </div>
   `;
 }
@@ -1214,16 +1551,30 @@ export function renderSettings(ctx) {
 
 export function openTransactionModal(ctx, initialType = 'expense', editTx = null, opts = {}) {
   const { state, refresh } = ctx;
-  let currentType = editTx ? editTx.type : initialType;
+  const linkedSubObj =
+    opts.subscription ||
+    (editTx?.subscriptionId
+      ? (state.settings?.subscriptions || []).find((s) => s.id === editTx.subscriptionId)
+      : null);
+  const linkedSubId = editTx?.subscriptionId || opts.subscription?.id || '';
+  let currentType = editTx ? editTx.type : linkedSubObj ? 'expense' : initialType;
   let receiptDataUrl = editTx?.receiptImage || '';
   const contacts = state.contacts || [];
   const defaultDebtDir = editTx?.debtDirection || opts.debtDirection || 'lend';
   const defaultContactId = editTx?.contactId || opts.contactId || contacts[0]?.id || '';
+  const defaultAmount = editTx?.amount ?? (linkedSubObj ? linkedSubObj.amount : '');
+  const defaultWalletId = editTx?.walletId || linkedSubObj?.walletId || state.wallets[0]?.id;
+  const defaultCategoryId =
+    editTx?.categoryId || linkedSubObj?.categoryId || 'exp_subscriptions';
+  const defaultNote = editTx?.note ?? (linkedSubObj ? linkedSubObj.name : '');
 
   const buildCategoryOptions = (type) =>
     state.categories
       .filter((c) => c.type === type)
-      .map((c) => `<option value="${escapeHtml(c.id)}" ${editTx?.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}" ${defaultCategoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`
+      )
       .join('');
 
   const walletOptions = (selectedId) =>
@@ -1249,6 +1600,25 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         <button type="button" data-t="transfer" class="${currentType === 'transfer' ? 'active trf' : ''}">تحويل</button>
         <button type="button" data-t="debt" class="${currentType === 'debt' ? 'active dbt' : ''}">🤝 دين / سلفة</button>
       </div>
+
+      ${
+        linkedSubObj
+          ? `
+          <div style="padding:10px 12px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--border);margin-bottom:14px">
+            <div style="font-weight:700;font-size:13px;margin-bottom:${!editTx && opts.subscription ? '8px' : '0'}">
+              ${escapeHtml(linkedSubObj.icon || '🔄')} دفعة مرتبطة باشتراك: <strong>${escapeHtml(linkedSubObj.name)}</strong>
+            </div>
+            ${
+              !editTx && opts.subscription
+                ? `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
+                    <input type="checkbox" id="tx-sub-advance" checked />
+                    <span>تقديم موعد الدفع القادم تلقائياً لدورة جديدة (${escapeHtml(SUB_CYCLE_LABELS[linkedSubObj.cycle] || 'شهري')})</span>
+                  </label>`
+                : ''
+            }
+          </div>`
+          : ''
+      }
 
       <div id="tx-debt-group" class="${currentType === 'debt' ? '' : 'hidden'}">
         <div class="form-group">
@@ -1291,7 +1661,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">المبلغ *</label>
-          <input type="number" step="any" min="0.01" required class="input" id="tx-amount" placeholder="0.00" value="${editTx?.amount ?? ''}" />
+          <input type="number" step="any" min="0.01" required class="input" id="tx-amount" placeholder="0.00" value="${defaultAmount}" />
         </div>
         <div class="form-group">
           <label class="form-label">التاريخ *</label>
@@ -1302,7 +1672,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       <div class="form-row">
         <div class="form-group">
           <label class="form-label" id="tx-wallet-label">${currentType === 'transfer' ? 'من محفظة' : 'المحفظة'}</label>
-          <select class="select" id="tx-wallet">${walletOptions(editTx?.walletId || state.wallets[0]?.id)}</select>
+          <select class="select" id="tx-wallet">${walletOptions(defaultWalletId)}</select>
         </div>
         <div class="form-group ${currentType === 'transfer' ? '' : 'hidden'}" id="tx-towallet-group">
           <label class="form-label">إلى محفظة</label>
@@ -1317,7 +1687,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">ملاحظة</label>
-          <input type="text" class="input" id="tx-note" placeholder="مثلاً: غداء، سلفة، فاتورة كهرباء..." value="${escapeHtml(editTx?.note || '')}" />
+          <input type="text" class="input" id="tx-note" placeholder="مثلاً: غداء، سلفة، فاتورة كهرباء..." value="${escapeHtml(defaultNote)}" />
         </div>
         <div class="form-group ${currentType === 'debt' ? 'hidden' : ''}" id="tx-person-group">
           <label class="form-label">الشخص / الجهة (اختياري)</label>
@@ -1538,11 +1908,36 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         receiptImage: receiptDataUrl || '',
         createdAt: editTx?.createdAt || new Date().toISOString()
       };
+      if (linkedSubId && currentType === 'expense') {
+        item.subscriptionId = linkedSubId;
+      }
 
       await db.put('transactions', item);
+
+      // Advance subscription nextDueDate if paying a subscription and checkbox is checked
+      const advanceChk = body.querySelector('#tx-sub-advance');
+      if (!editTx && opts.subscription && advanceChk?.checked) {
+        const subsList = Array.isArray(state.settings.subscriptions)
+          ? [...state.settings.subscriptions]
+          : [];
+        const targetSub = subsList.find((s) => s.id === opts.subscription.id);
+        if (targetSub) {
+          targetSub.nextDueDate = advanceSubscriptionDate(targetSub.nextDueDate || date, targetSub.cycle);
+          state.settings.subscriptions = subsList;
+          await db.put('settings', state.settings);
+        }
+      }
+
       closeModal();
-      showToast(editTx ? 'تم تحديث المعاملة' : 'تمت إضافة المعاملة بنجاح');
+      showToast(
+        !editTx && opts.subscription
+          ? 'تم تسجيل دفعة الاشتراك وتحديث الموعد القادم 🔄'
+          : editTx
+            ? 'تم تحديث المعاملة'
+            : 'تمت إضافة المعاملة بنجاح'
+      );
       await refresh();
+      if (opts.onAfterSave) opts.onAfterSave(linkedSubId || txId);
     });
   });
 }
@@ -2539,9 +2934,356 @@ export function openPinSetupModal(ctx) {
   });
 }
 
+export function openBalanceCardModal(ctx, editCard = null) {
+  const { state, refresh } = ctx;
+  const selectedIds = new Set(editCard?.walletIds || []);
+  const html = `
+    <form id="bcard-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">اسم البطاقة *</label>
+          <input required class="input" id="bc-title" placeholder="مثلاً: السيولة الفورية، مدخرات البنك" value="${escapeHtml(editCard?.title || '')}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">الأيقونة (إيموجي)</label>
+          <input class="input" id="bc-icon" value="${escapeHtml(editCard?.icon || '📊')}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">اختر المحافظ المشمولة في هذه البطاقة *</label>
+        <div class="checkbox-list">
+          ${state.wallets
+            .map(
+              (w) => `
+              <label class="checkbox-row">
+                <input type="checkbox" name="bc-wallet" value="${escapeHtml(w.id)}" ${selectedIds.has(w.id) ? 'checked' : ''} />
+                <span>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)} (${escapeHtml(w.currency)})</span>
+              </label>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="bc-enabled" ${editCard ? (editCard.enabled !== false ? 'checked' : '') : 'checked'} />
+          <span>إظهار البطاقة على الشاشة الرئيسية</span>
+        </label>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">${editCard ? 'حفظ التعديلات' : 'إضافة البطاقة'}</button>
+    </form>
+  `;
+
+  openModal(editCard ? 'تعديل بطاقة المحافظ المخصصة' : 'إضافة بطاقة محافظ مخصصة', html, (body) => {
+    body.querySelector('#bcard-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = body.querySelector('#bc-title').value.trim();
+      const icon = body.querySelector('#bc-icon').value.trim() || '📊';
+      const walletIds = Array.from(body.querySelectorAll('input[name="bc-wallet"]:checked')).map(
+        (el) => el.value
+      );
+      const enabled = body.querySelector('#bc-enabled').checked;
+
+      if (!title) return;
+      if (walletIds.length === 0) {
+        showToast('اختر محفظة واحدة على الأقل');
+        return;
+      }
+
+      const cards = Array.isArray(state.settings.customBalanceCards)
+        ? [...state.settings.customBalanceCards]
+        : [];
+      const cardObj = {
+        id: editCard ? editCard.id : uid('bc'),
+        title,
+        icon,
+        walletIds,
+        enabled
+      };
+      const idx = cards.findIndex((c) => c.id === cardObj.id);
+      if (idx >= 0) cards[idx] = cardObj;
+      else cards.push(cardObj);
+
+      state.settings.customBalanceCards = cards;
+      await db.put('settings', state.settings);
+      closeModal();
+      showToast(editCard ? 'تم تحديث البطاقة المخصصة' : 'تمت إضافة البطاقة المخصصة 📊');
+      await refresh();
+    });
+  });
+}
+
+export function openSubscriptionModal(ctx, editSub = null, onSaved = null) {
+  const { state, refresh } = ctx;
+  const expCats = state.categories.filter((c) => c.type !== 'income');
+  const defaultCatId =
+    editSub?.categoryId ||
+    (expCats.find((c) => c.id === 'exp_subscriptions')?.id || expCats[0]?.id || '');
+
+  const html = `
+    <form id="sub-form">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">اسم الاشتراك *</label>
+          <input required class="input" id="s-name" placeholder="مثلاً: إنترنت منزلي، نتفليكس، جيم" value="${escapeHtml(editSub?.name || '')}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">الأيقونة (إيموجي)</label>
+          <input class="input" id="s-icon" value="${escapeHtml(editSub?.icon || '🔄')}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">المبلغ *</label>
+          <input type="number" step="any" min="0.01" required class="input" id="s-amount" value="${editSub?.amount ?? ''}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">العملة</label>
+          <select class="select" id="s-currency">
+            ${CURRENCIES.map((c) => `<option value="${escapeHtml(c.code)}" ${(editSub?.currency || state.settings.defaultCurrency) === c.code ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.symbol)})</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">دورة الدفع</label>
+          <select class="select" id="s-cycle">
+            <option value="monthly" ${(editSub?.cycle || 'monthly') === 'monthly' ? 'selected' : ''}>شهري</option>
+            <option value="quarterly" ${editSub?.cycle === 'quarterly' ? 'selected' : ''}>ربع سنوي (كل 3 أشهر)</option>
+            <option value="yearly" ${editSub?.cycle === 'yearly' ? 'selected' : ''}>سنوي</option>
+            <option value="weekly" ${editSub?.cycle === 'weekly' ? 'selected' : ''}>أسبوعي</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">موعد الدفع القادم *</label>
+          <input type="date" required class="input" id="s-due" value="${escapeHtml(editSub?.nextDueDate || todayISO())}" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">المحفظة الافتراضية</label>
+          <select class="select" id="s-wallet">
+            ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}" ${(editSub?.walletId || state.wallets[0]?.id) === w.id ? 'selected' : ''}>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">التصنيف</label>
+          <select class="select" id="s-cat">
+            ${expCats.map((c) => `<option value="${escapeHtml(c.id)}" ${defaultCatId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">التنبيه قبل الموعد بـ (أيام)</label>
+          <input type="number" min="0" max="30" class="input" id="s-rem" value="${editSub?.reminderDays ?? 3}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">ملاحظة (اختياري)</label>
+          <input class="input" id="s-note" placeholder="رقم الخط، اسم الباقة..." value="${escapeHtml(editSub?.note || '')}" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="s-active" ${editSub ? (editSub.active !== false ? 'checked' : '') : 'checked'} />
+          <span>اشتراك نشط (تفعيل التنبيهات)</span>
+        </label>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">${editSub ? 'حفظ التعديلات' : 'إضافة الاشتراك'}</button>
+    </form>
+  `;
+
+  openModal(editSub ? 'تعديل اشتراك' : 'إضافة اشتراك جديد', html, (body) => {
+    body.querySelector('#sub-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const subObj = {
+        id: editSub ? editSub.id : uid('sub'),
+        name: body.querySelector('#s-name').value.trim(),
+        icon: body.querySelector('#s-icon').value.trim() || '🔄',
+        amount: Number(body.querySelector('#s-amount').value),
+        currency: body.querySelector('#s-currency').value,
+        cycle: body.querySelector('#s-cycle').value,
+        nextDueDate: body.querySelector('#s-due').value,
+        walletId: body.querySelector('#s-wallet').value,
+        categoryId: body.querySelector('#s-cat').value,
+        reminderDays: Math.max(0, Number(body.querySelector('#s-rem').value) || 0),
+        active: body.querySelector('#s-active').checked,
+        note: body.querySelector('#s-note').value.trim()
+      };
+      if (!subObj.name) return;
+
+      const subs = Array.isArray(state.settings.subscriptions)
+        ? [...state.settings.subscriptions]
+        : [];
+      const idx = subs.findIndex((s) => s.id === subObj.id);
+      if (idx >= 0) subs[idx] = subObj;
+      else subs.push(subObj);
+
+      state.settings.subscriptions = subs;
+      await db.put('settings', state.settings);
+      closeModal();
+      showToast(editSub ? 'تم تحديث الاشتراك' : 'تمت إضافة الاشتراك بنجاح 🔄');
+      await refresh();
+      if (onSaved) onSaved(subObj.id);
+    });
+  });
+}
+
+export function openSubscriptionDetailsModal(ctx, subId) {
+  const { state, refresh } = ctx;
+  const sub = (state.settings.subscriptions || []).find((s) => s.id === subId);
+  if (!sub) return;
+
+  const currency = sub.currency || state.settings.defaultCurrency || 'EGP';
+  const hide = !!state.settings.hideBalances;
+  const info = computeSubscriptionStatus(sub, state);
+  const wallet = state.wallets.find((w) => w.id === sub.walletId);
+  const cat = state.categories.find((c) => c.id === sub.categoryId);
+  const cycleLabel = SUB_CYCLE_LABELS[sub.cycle] || 'شهري';
+
+  const html = `
+    <div class="stack" style="gap:14px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:12px;background:var(--bg-elev);border-radius:14px;border:1px solid var(--border)">
+        <div style="min-width:0">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-weight:800;font-size:17px">${escapeHtml(sub.icon || '🔄')} ${escapeHtml(sub.name)}</span>
+            <span class="badge ${info.badgeCls}">${escapeHtml(info.badgeText)}</span>
+          </div>
+          <div class="muted" style="font-size:12px;margin-top:4px">
+            ${escapeHtml(cycleLabel)}
+            ${wallet ? ` • ${escapeHtml(wallet.icon || '👛')} ${escapeHtml(wallet.name)}` : ''}
+            ${cat ? ` • ${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}` : ''}
+          </div>
+          ${sub.note ? `<div class="muted" style="font-size:12px;margin-top:4px">📝 ${escapeHtml(sub.note)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-outline btn-sm" id="sub-det-edit">✏️ تعديل</button>
+          <button type="button" class="btn btn-soft btn-sm" id="sub-det-toggle">${sub.active !== false ? '⏸️ إيقاف' : '▶️ تفعيل'}</button>
+          <button type="button" class="btn btn-danger btn-sm" id="sub-det-del">🗑️</button>
+        </div>
+      </div>
+
+      <div class="ledger-summary-box">
+        <div>
+          <small class="muted">قيمة الدورة (${escapeHtml(cycleLabel)})</small>
+          <strong class="text-exp">${formatMoney(sub.amount, currency, hide)}</strong>
+        </div>
+        <div>
+          <small class="muted">موعد الدفع القادم</small>
+          <strong>${escapeHtml(sub.nextDueDate || 'غير محدد')}</strong>
+        </div>
+        <div>
+          <small class="muted">تاريخ آخر دفعة</small>
+          <strong>${info.lastPaidDate ? escapeHtml(info.lastPaidDate) : 'لم يُدفع بعد'}</strong>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:var(--bg-elev);border-radius:12px;border:1px solid var(--border)">
+        <span class="muted" style="font-size:13px">إجمالي ما تم دفعه حتى الآن (${info.linkedTxs.length} دفعة)</span>
+        <strong class="text-exp" style="font-size:15px">${formatMoney(info.totalPaid, currency, hide)}</strong>
+      </div>
+
+      <button type="button" class="btn btn-primary btn-full" id="sub-det-pay">💵 + تسجيل دفعة / دفع الآن</button>
+
+      <div>
+        <div style="font-weight:700;font-size:14px;margin-bottom:8px">🧾 سجل الدفعات السابقة (${info.linkedTxs.length})</div>
+        ${
+          info.linkedTxs.length === 0
+            ? `<div class="empty-state" style="padding:18px">لم تُسجّل أي دفعات لهذا الاشتراك بعد.</div>`
+            : `<div class="tx-list">
+                ${info.linkedTxs
+                  .map((tx) => {
+                    const tw = state.wallets.find((x) => x.id === tx.walletId);
+                    return `
+                      <div class="tx-item" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+                        <div style="min-width:0;flex:1">
+                          <div style="font-weight:700;font-size:13px">${escapeHtml(tx.note || sub.name)}</div>
+                          <div class="muted" style="font-size:12px">
+                            📅 ${escapeHtml(tx.date)}${tw ? ` • ${escapeHtml(tw.icon || '👛')} ${escapeHtml(tw.name)}` : ''}
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px">
+                          <strong class="text-exp" style="font-size:14px">-${formatMoney(tx.amount, tw?.currency || currency, hide)}</strong>
+                          <button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-sub-edit-tx="${escapeHtml(tx.id)}" title="تعديل الدفعة">✏️</button>
+                          <button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-sub-del-tx="${escapeHtml(tx.id)}" title="حذف الدفعة">🗑️</button>
+                        </div>
+                      </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  openModal(`تفاصيل الاشتراك — ${sub.name}`, html, (body) => {
+    const reopen = () => openSubscriptionDetailsModal(ctx, sub.id);
+
+    body.querySelector('#sub-det-pay').addEventListener('click', () => {
+      openTransactionModal(ctx, 'expense', null, {
+        subscription: sub,
+        onAfterSave: reopen
+      });
+    });
+
+    body.querySelector('#sub-det-edit').addEventListener('click', () => {
+      openSubscriptionModal(ctx, sub, reopen);
+    });
+
+    body.querySelector('#sub-det-toggle').addEventListener('click', async () => {
+      const subs = [...(ctx.state.settings.subscriptions || [])];
+      const target = subs.find((s) => s.id === sub.id);
+      if (!target) return;
+      target.active = target.active === false;
+      ctx.state.settings.subscriptions = subs;
+      await db.put('settings', ctx.state.settings);
+      showToast(target.active ? 'تم تفعيل الاشتراك' : 'تم إيقاف الاشتراك مؤقتاً');
+      await refresh();
+      reopen();
+    });
+
+    body.querySelector('#sub-det-del').addEventListener('click', async () => {
+      if (!confirm(`هل تريد حذف الاشتراك «${sub.name}»؟ (ستبقى معاملاته السابقة محفوظة في سجل المعاملات)`)) return;
+      ctx.state.settings.subscriptions = (ctx.state.settings.subscriptions || []).filter(
+        (s) => s.id !== sub.id
+      );
+      await db.put('settings', ctx.state.settings);
+      closeModal();
+      showToast('تم حذف الاشتراك');
+      await refresh();
+    });
+
+    body.querySelectorAll('[data-sub-edit-tx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tx = (ctx.state.transactions || []).find((t) => t.id === btn.dataset.subEditTx);
+        if (tx) openTransactionModal(ctx, tx.type, tx, { onAfterSave: reopen });
+      });
+    });
+
+    body.querySelectorAll('[data-sub-del-tx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('هل تريد حذف هذه الدفعة من المعاملات وسجل الاشتراك؟')) return;
+        await deleteTransactionWithLink(btn.dataset.subDelTx);
+        showToast('تم حذف الدفعة');
+        await refresh();
+        reopen();
+      });
+    });
+  });
+}
+
 export function openMobileMoreModal(navigate) {
   const html = `
     <div class="stack" style="gap:10px">
+      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="subscriptions">🔄 الاشتراكات والتنبيهات</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="budgets">🎯 الميزانيات الذكية</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="debts">🤝 الديون والأقساط</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="goals">🚀 أهداف الادخار والمعاملات المتكررة</button>

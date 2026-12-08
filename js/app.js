@@ -30,6 +30,7 @@ import {
   downloadJSONBackup,
   exportTransactionsCSV,
   handleSettingsRestore,
+  openBalanceCardModal,
   openBudgetModal,
   openCategoryModal,
   openCloudAuthModal,
@@ -45,6 +46,8 @@ import {
   openMobileMoreModal,
   openPinSetupModal,
   openRecurringModal,
+  openSubscriptionDetailsModal,
+  openSubscriptionModal,
   openTransactionModal,
   openWalletModal,
   openWhatsAppStatement,
@@ -55,6 +58,7 @@ import {
   renderGoalsAndRecurring,
   renderReports,
   renderSettings,
+  renderSubscriptions,
   renderTransactions,
   renderWallets,
   resetAllData,
@@ -68,6 +72,7 @@ const PAGE_TITLES = {
   wallets: 'المحافظ',
   budgets: 'الميزانيات',
   debts: 'الديون والأقساط',
+  subscriptions: 'الاشتراكات',
   goals: 'الأهداف والمتكررة',
   reports: 'التقارير والذكاء',
   settings: 'الإعدادات'
@@ -79,6 +84,8 @@ const ctx = {
   selectedMonth: currentMonthKey(),
   debtTab: 'all',
   debtSearch: '',
+  subTab: 'all',
+  settingsCatTab: 'expense',
   filters: {
     search: '',
     type: 'all',
@@ -109,7 +116,7 @@ function navigate(tab) {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
   document.querySelectorAll('#bottom-nav .bnav-item').forEach((b) => {
-    const isMoreTarget = ['budgets', 'debts', 'goals', 'settings'].includes(tab);
+    const isMoreTarget = ['budgets', 'debts', 'subscriptions', 'goals', 'settings'].includes(tab);
     b.classList.toggle('active', b.dataset.tab === tab || (isMoreTarget && b.dataset.tab === 'more'));
   });
   renderCurrentTab();
@@ -134,6 +141,9 @@ function renderCurrentTab() {
       break;
     case 'debts':
       root.innerHTML = renderDebts(ctx);
+      break;
+    case 'subscriptions':
+      root.innerHTML = renderSubscriptions(ctx);
       break;
     case 'goals':
       root.innerHTML = renderGoalsAndRecurring(ctx);
@@ -405,6 +415,74 @@ function bindDynamicEvents(root) {
       if (file) await handleSettingsRestore(file, refresh);
     });
   }
+  root.querySelectorAll('[data-cat-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      ctx.settingsCatTab = el.dataset.catTab;
+      renderCurrentTab();
+    });
+  });
+
+  // Custom Balance Cards in Settings
+  root.querySelectorAll('[data-toggle-bcard]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const cards = [...(ctx.state.settings.customBalanceCards || [])];
+      const target = cards.find((c) => c.id === el.dataset.toggleBcard);
+      if (!target) return;
+      target.enabled = target.enabled === false;
+      ctx.state.settings.customBalanceCards = cards;
+      await db.put('settings', ctx.state.settings);
+      showToast(target.enabled ? 'تم إظهار البطاقة بالرئيسية 👁️' : 'تم إخفاء البطاقة مؤقتاً 🙈');
+      await refresh();
+    });
+  });
+  root.querySelectorAll('[data-edit-bcard]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const card = (ctx.state.settings.customBalanceCards || []).find(
+        (c) => c.id === el.dataset.editBcard
+      );
+      if (card) openBalanceCardModal(ctx, card);
+    });
+  });
+  root.querySelectorAll('[data-del-bcard]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      if (!confirm('هل تريد حذف هذه البطاقة المخصصة؟')) return;
+      ctx.state.settings.customBalanceCards = (ctx.state.settings.customBalanceCards || []).filter(
+        (c) => c.id !== el.dataset.delBcard
+      );
+      await db.put('settings', ctx.state.settings);
+      showToast('تم حذف البطاقة المخصصة');
+      await refresh();
+    });
+  });
+
+  // Subscriptions
+  root.querySelectorAll('[data-sub-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      ctx.subTab = el.dataset.subTab;
+      renderCurrentTab();
+    });
+  });
+  root.querySelectorAll('[data-open-sub]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-pay-sub]')) return;
+      openSubscriptionDetailsModal(ctx, el.dataset.openSub);
+    });
+  });
+  root.querySelectorAll('[data-open-sub-btn]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSubscriptionDetailsModal(ctx, el.dataset.openSubBtn);
+    });
+  });
+  root.querySelectorAll('[data-pay-sub]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sub = (ctx.state.settings.subscriptions || []).find((s) => s.id === el.dataset.paySub);
+      if (!sub) return;
+      openTransactionModal(ctx, 'expense', null, { subscription: sub });
+    });
+  });
+
   root.querySelectorAll('[data-edit-cat]').forEach((el) => {
     el.addEventListener('click', () => {
       const cat = ctx.state.categories.find((c) => c.id === el.dataset.editCat);
@@ -435,6 +513,8 @@ function bindDynamicEvents(root) {
       else if (act === 'add-budget') openBudgetModal(ctx);
       else if (act === 'add-contact') openContactModal(ctx);
       else if (act === 'add-debt') openTransactionModal(ctx, 'debt');
+      else if (act === 'add-subscription') openSubscriptionModal(ctx);
+      else if (act === 'add-balance-card') openBalanceCardModal(ctx);
       else if (act === 'add-goal') openGoalModal(ctx);
       else if (act === 'add-recurring') openRecurringModal(ctx);
       else if (act === 'add-category') openCategoryModal(ctx);
@@ -675,6 +755,14 @@ async function boot() {
   bindShellEvents();
   renderCurrentTab();
   registerServiceWorker();
+
+  // Handle PWA Home Screen App Shortcuts (?action=expense|income|debt)
+  const shortcutAction = new URLSearchParams(window.location.search).get('action');
+  if (['expense', 'income', 'debt'].includes(shortcutAction)) {
+    const cleanUrl = window.location.pathname + window.location.hash;
+    window.history.replaceState({}, document.title, cleanUrl);
+    openTransactionModal(ctx, shortcutAction);
+  }
 
   // Connect Firebase Cloud Sync (non-blocking, offline-safe)
   onDbChange(handleLocalDbChange);

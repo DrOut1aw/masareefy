@@ -20,6 +20,14 @@ function resolveContactName(state, tx) {
   return tx?.personName || '';
 }
 
+function resolveSubscriptionName(state, tx) {
+  if (tx?.subscriptionId && Array.isArray(state?.settings?.subscriptions)) {
+    const sub = state.settings.subscriptions.find((s) => s.id === tx.subscriptionId);
+    if (sub?.name) return sub.name;
+  }
+  return '';
+}
+
 function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -52,6 +60,12 @@ export function exportTransactionsCSV(state, filteredTx = null) {
     const w = state.wallets.find((x) => x.id === t.walletId);
     const toW = state.wallets.find((x) => x.id === t.toWalletId);
     const personName = resolveContactName(state, t);
+    const subName = resolveSubscriptionName(state, t);
+    const noteWithSub = subName
+      ? t.note && t.note !== subName
+        ? `اشتراك: ${subName} — ${t.note}`
+        : `اشتراك: ${subName}`
+      : t.note || '';
     return [
       t.date || '',
       typeMap[t.type] || t.type,
@@ -66,7 +80,7 @@ export function exportTransactionsCSV(state, filteredTx = null) {
       toW ? `${toW.name} (${toW.currency})` : '',
       t.amount,
       personName,
-      t.note || ''
+      noteWithSub
     ].map(escapeCSV).join(',');
   });
 
@@ -94,6 +108,7 @@ export function printMonthlyReport(state, monthKey) {
       const cat = state.categories.find((c) => c.id === t.categoryId);
       const w = state.wallets.find((x) => x.id === t.walletId);
       const personName = resolveContactName(state, t);
+      const subName = resolveSubscriptionName(state, t);
       const typeLabel =
         t.type === 'income'
           ? 'دخل'
@@ -114,12 +129,17 @@ export function printMonthlyReport(state, monthKey) {
         : t.type === 'debt'
           ? personName || 'دين / سلفة'
           : 'تحويل';
-      const noteDisplay =
+      const baseNote =
         t.type !== 'debt' && personName
           ? t.note
             ? `${t.note} (${personName})`
             : personName
-          : t.note || '-';
+          : t.note || '';
+      const noteDisplay = subName
+        ? baseNote && baseNote !== subName
+          ? `اشتراك: ${subName} — ${baseNote}`
+          : `اشتراك: ${subName}`
+        : baseNote || '-';
 
       return `
         <tr>

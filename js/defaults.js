@@ -86,7 +86,9 @@ export const DEFAULT_SETTINGS = {
   userName: 'أهلاً بك',
   hideBalances: false,
   pinEnabled: false,
-  pinHash: ''
+  pinHash: '',
+  customBalanceCards: [],
+  subscriptions: []
 };
 
 export const DEFAULT_WALLETS = [
