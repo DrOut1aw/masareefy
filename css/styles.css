@@ -1601,3 +1601,162 @@ button, input, select, textarea {
     flex: 1 1 100%;
   }
 }
+
+/* Debts/Noqt Sub-tabs & Hierarchical Family Tree */
+.subtab-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 5px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.subtab-btn {
+  border: none;
+  background: transparent;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: 0.16s ease;
+}
+
+.subtab-btn.active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 4px 12px var(--accent-soft);
+}
+
+.family-tree-card {
+  background: var(--bg-elev);
+  box-shadow: none;
+  padding: 14px;
+}
+
+.family-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  cursor: pointer;
+}
+
+.family-chevron {
+  font-size: 15px;
+  color: var(--accent);
+  width: 18px;
+  text-align: center;
+}
+
+.family-tree-body {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tree-node-wrap {
+  border-right: 2px solid var(--border);
+  padding-right: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tree-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+
+.tree-node-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.tree-member-name {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: right;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.tree-member-name:hover {
+  color: var(--accent);
+}
+
+.tree-member-meta {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tree-node-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: right;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+.noqt-row-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .tree-node-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .noqt-timeline-row {
+    flex-wrap: wrap;
+  }
+
+  .noqt-row-side {
+    width: 100%;
+    align-items: stretch;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+}
