@@ -2,6 +2,24 @@ import { formatMoney, todayISO } from './defaults.js';
 import { exportFullBackup } from './db.js';
 import { computeMonthStats, getMonthLabel } from './analytics.js';
 
+function escapeHtml(val = '') {
+  if (val === null || val === undefined) return '';
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveContactName(state, tx) {
+  if (tx?.contactId && Array.isArray(state?.contacts)) {
+    const contact = state.contacts.find((c) => c.id === tx.contactId);
+    if (contact?.name) return contact.name;
+  }
+  return tx?.personName || '';
+}
+
 function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -33,6 +51,7 @@ export function exportTransactionsCSV(state, filteredTx = null) {
     const cat = state.categories.find((c) => c.id === t.categoryId);
     const w = state.wallets.find((x) => x.id === t.walletId);
     const toW = state.wallets.find((x) => x.id === t.toWalletId);
+    const personName = resolveContactName(state, t);
     return [
       t.date || '',
       typeMap[t.type] || t.type,
@@ -46,7 +65,7 @@ export function exportTransactionsCSV(state, filteredTx = null) {
       w ? `${w.name} (${w.currency})` : '',
       toW ? `${toW.name} (${toW.currency})` : '',
       t.amount,
-      t.personName || '',
+      personName,
       t.note || ''
     ].map(escapeCSV).join(',');
   });
@@ -67,11 +86,14 @@ export function printMonthlyReport(state, monthKey) {
   const stats = computeMonthStats(state, monthKey);
   const currency = state.settings.defaultCurrency || 'EGP';
   const txs = state.transactions.filter((t) => (t.date || '').startsWith(monthKey));
+  const safeMonthLabel = escapeHtml(getMonthLabel(monthKey));
+  const safeToday = escapeHtml(todayISO());
 
   const rowsHtml = txs
     .map((t) => {
       const cat = state.categories.find((c) => c.id === t.categoryId);
       const w = state.wallets.find((x) => x.id === t.walletId);
+      const personName = resolveContactName(state, t);
       const typeLabel =
         t.type === 'income'
           ? 'دخل'
@@ -87,23 +109,35 @@ export function printMonthlyReport(state, monthKey) {
           : t.type === 'expense' || debtOut
             ? '#e11d48'
             : '#2563eb';
+      const categoryDisplay = cat
+        ? cat.name
+        : t.type === 'debt'
+          ? personName || 'دين / سلفة'
+          : 'تحويل';
+      const noteDisplay =
+        t.type !== 'debt' && personName
+          ? t.note
+            ? `${t.note} (${personName})`
+            : personName
+          : t.note || '-';
+
       return `
         <tr>
-          <td>${t.date}</td>
-          <td>${typeLabel}</td>
-          <td>${cat ? cat.name : t.type === 'debt' ? (t.personName || 'دين / سلفة') : 'تحويل'}</td>
-          <td>${w ? w.name : '-'}</td>
-          <td>${t.note || '-'}</td>
-          <td style="font-weight:700;color:${amtColor}">${formatMoney(t.amount, w?.currency || currency)}</td>
+          <td>${escapeHtml(t.date || '')}</td>
+          <td>${escapeHtml(typeLabel)}</td>
+          <td>${escapeHtml(categoryDisplay)}</td>
+          <td>${escapeHtml(w ? w.name : '-')}</td>
+          <td>${escapeHtml(noteDisplay)}</td>
+          <td style="font-weight:700;color:${amtColor}">${escapeHtml(formatMoney(t.amount, w?.currency || currency))}</td>
         </tr>`;
     })
     .join('');
 
-  const html = `<!DOCTYPE html>
+  const buildReportHtml = (autoPrintScript) => `<!DOCTYPE html>
   <html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <title>تقرير مصاريفي - ${getMonthLabel(monthKey)}</title>
+    <title>تقرير مصاريفي - ${safeMonthLabel}</title>
     <style>
       body { font-family: Tahoma, Arial, sans-serif; padding: 24px; color: #0f172a; }
       h1 { margin: 0 0 6px; color: #059669; }
@@ -119,11 +153,11 @@ export function printMonthlyReport(state, monthKey) {
   </head>
   <body>
     <h1>تقرير مصاريفي المالي</h1>
-    <div class="meta">الفترة: ${getMonthLabel(monthKey)} — تاريخ الطباعة: ${todayISO()}</div>
+    <div class="meta">الفترة: ${safeMonthLabel} — تاريخ الطباعة: ${safeToday}</div>
     <div class="grid">
-      <div class="box"><small>إجمالي الدخل</small><strong style="color:#059669">${formatMoney(stats.income, currency)}</strong></div>
-      <div class="box"><small>إجمالي المصاريف</small><strong style="color:#e11d48">${formatMoney(stats.expense, currency)}</strong></div>
-      <div class="box"><small>الصافي (الادخار ${stats.savingsRate}%)</small><strong>${formatMoney(stats.net, currency)}</strong></div>
+      <div class="box"><small>إجمالي الدخل</small><strong style="color:#059669">${escapeHtml(formatMoney(stats.income, currency))}</strong></div>
+      <div class="box"><small>إجمالي المصاريف</small><strong style="color:#e11d48">${escapeHtml(formatMoney(stats.expense, currency))}</strong></div>
+      <div class="box"><small>الصافي (الادخار ${escapeHtml(stats.savingsRate)}%)</small><strong>${escapeHtml(formatMoney(stats.net, currency))}</strong></div>
     </div>
     <table>
       <thead>
@@ -131,26 +165,92 @@ export function printMonthlyReport(state, monthKey) {
       </thead>
       <tbody>${rowsHtml || '<tr><td colspan="6" style="text-align:center">لا توجد معاملات</td></tr>'}</tbody>
     </table>
-    <script>window.onload = () => window.print();</script>
+    ${autoPrintScript ? '<script>window.onload = () => window.print();</script>' : ''}
   </body>
   </html>`;
 
   const w = window.open('', '_blank');
   if (w) {
-    w.document.write(html);
+    w.document.open();
+    w.document.write(buildReportHtml(true));
     w.document.close();
+    return;
   }
+
+  // Fallback for mobile PWA / blocked popups: print via hidden iframe
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.visibility = 'hidden';
+  document.body.appendChild(iframe);
+
+  const cleanup = () => {
+    if (iframe.parentNode) iframe.remove();
+  };
+
+  const doc = iframe.contentWindow?.document || iframe.contentDocument;
+  if (!doc) {
+    cleanup();
+    return;
+  }
+
+  doc.open();
+  doc.write(buildReportHtml(false));
+  doc.close();
+
+  const triggerIframePrint = () => {
+    try {
+      const win = iframe.contentWindow;
+      if (!win) {
+        cleanup();
+        return;
+      }
+      win.onafterprint = cleanup;
+      win.focus();
+      win.print();
+    } catch {
+      cleanup();
+    }
+    setTimeout(cleanup, 60000);
+  };
+
+  setTimeout(triggerIframePrint, 150);
 }
 
-export function compressReceiptImage(file, maxDim = 1000, quality = 0.72) {
+export function compressReceiptImage(file, maxDim = 850, initialQuality = 0.7) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = reject;
-      img.onload = () => {
-        let { width, height } = img;
+    if (!file || !file.type || !file.type.startsWith('image/')) {
+      reject(new Error('الملف المختار ليس صورة صالحة. يرجى اختيار ملف صورة.'));
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    let revoked = false;
+    const revoke = () => {
+      if (!revoked) {
+        revoked = true;
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    const img = new Image();
+    img.onerror = () => {
+      revoke();
+      reject(new Error('تعذر تحميل الصورة المختارة.'));
+    };
+
+    img.onload = () => {
+      try {
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          throw new Error('أبعاد الصورة غير صالحة.');
+        }
+
         if (width > maxDim || height > maxDim) {
           if (width > height) {
             height = Math.round((height * maxDim) / width);
@@ -160,15 +260,53 @@ export function compressReceiptImage(file, maxDim = 1000, quality = 0.72) {
             height = maxDim;
           }
         }
+
+        const MAX_DATA_URL_LENGTH = 200000;
+        const MIN_QUALITY = 0.38;
+        const QUALITY_STEP = 0.08;
+        const SCALE_FACTOR = 0.85;
+        const MIN_DIM = 240;
+
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = reader.result;
+        const drawToCanvas = (w, h) => {
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+        };
+
+        const compressAtCurrentSize = () => {
+          let q = initialQuality;
+          let url = canvas.toDataURL('image/jpeg', q);
+          while (url.length > MAX_DATA_URL_LENGTH && q - QUALITY_STEP >= MIN_QUALITY - 0.001) {
+            q = Math.max(MIN_QUALITY, Number((q - QUALITY_STEP).toFixed(2)));
+            url = canvas.toDataURL('image/jpeg', q);
+          }
+          return url;
+        };
+
+        drawToCanvas(width, height);
+        let dataUrl = compressAtCurrentSize();
+
+        let scaleGuard = 0;
+        while (dataUrl.length > MAX_DATA_URL_LENGTH && Math.max(width, height) > MIN_DIM && scaleGuard < 8) {
+          width = Math.max(1, Math.round(width * SCALE_FACTOR));
+          height = Math.max(1, Math.round(height * SCALE_FACTOR));
+          drawToCanvas(width, height);
+          dataUrl = compressAtCurrentSize();
+          scaleGuard++;
+        }
+
+        resolve(dataUrl);
+      } catch (err) {
+        reject(err);
+      } finally {
+        revoke();
+      }
     };
-    reader.readAsDataURL(file);
+
+    img.src = objectUrl;
   });
 }
