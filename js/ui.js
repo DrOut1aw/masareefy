@@ -1062,18 +1062,9 @@ export function renderDebts(ctx) {
   const hide = !!state.settings.hideBalances;
   const search = (ctx.debtSearch || '').trim().toLowerCase();
 
-  // Strictly isolate real debt contacts from Noqt-only family tree members
+  // Strictly show only contacts with actual debt transactions (visual isolation from Noqt & Directory)
   const contactsWithDebts = new Set((state.debts || []).map((d) => d.contactId).filter(Boolean));
-  const contactsWithNoqt = new Set(
-    (state.transactions || []).filter((t) => t.isNoqt && t.contactId).map((t) => t.contactId)
-  );
-  const contacts = (state.contacts || []).filter((c) => {
-    if (contactsWithDebts.has(c.id)) return true;
-    const isNoqtTreeOnly = Boolean(
-      c.isNoqtMember || c.familyName || c.parentContactId || c.contactGroup || c.relationDesc || contactsWithNoqt.has(c.id)
-    );
-    return !isNoqtTreeOnly;
-  });
+  const contacts = (state.contacts || []).filter((c) => contactsWithDebts.has(c.id));
 
   const ledgers = contacts.map((contact) => ({
     contact,
@@ -1099,9 +1090,10 @@ export function renderDebts(ctx) {
 
   return `
     <div class="stack">
-      <div class="subtab-bar">
+      <div class="subtab-bar subtab-bar-3">
         <button type="button" class="subtab-btn active" data-debts-section="debts">🤝 الديون والسلف</button>
         <button type="button" class="subtab-btn" data-debts-section="noqt">🎁 النقوط والمجاملات</button>
+        <button type="button" class="subtab-btn" data-debts-section="contacts">👥 جهات الاتصال</button>
       </div>
 
       <div class="grid-2">
@@ -1589,6 +1581,14 @@ export function renderSettings(ctx) {
                 .join('')}
             </select>
           </div>
+
+          <div class="form-group">
+            <label class="form-label">📝 ملاحظة خاصة في قسم النقوط</label>
+            <textarea id="setting-noqt-note" class="input" rows="3" placeholder="اكتب أي ملاحظة أو تذكير شخصي ليظهر أعلى قسم النقوط...">${escapeHtml(s.noqtCustomNote || '')}</textarea>
+            <div style="display:flex;justify-content:flex-end;margin-top:6px">
+              <button type="button" class="btn btn-soft btn-sm" id="save-noqt-note-btn">💾 حفظ الملاحظة</button>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -1839,6 +1839,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
             <label class="form-label" style="margin:0">جهة الاتصال *</label>
             <button type="button" class="btn btn-soft btn-sm" id="tx-toggle-quick-contact">+ جهة اتصال جديدة</button>
           </div>
+          <input type="search" class="input" id="tx-debt-contact-search" placeholder="🔍 بحث سريع في جهات الاتصال..." style="margin-bottom:6px" />
           <select class="select" id="tx-debt-contact">
             ${buildContactOptions(contacts, defaultContactId)}
           </select>
@@ -1943,7 +1944,22 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
     const walletLabel = body.querySelector('#tx-wallet-label');
     const catSelect = body.querySelector('#tx-category');
     const debtContactSelect = body.querySelector('#tx-debt-contact');
+    const debtContactSearch = body.querySelector('#tx-debt-contact-search');
     const qcBox = body.querySelector('#tx-quick-contact-box');
+
+    if (debtContactSearch) {
+      debtContactSearch.addEventListener('input', () => {
+        const q = debtContactSearch.value.trim().toLowerCase();
+        const matches = q
+          ? localContacts.filter((c) =>
+              `${c.name || ''} ${c.familyName || ''} ${c.phone || ''} ${c.relationDesc || ''}`
+                .toLowerCase()
+                .includes(q)
+            )
+          : localContacts;
+        debtContactSelect.innerHTML = buildContactOptions(matches, debtContactSelect.value);
+      });
+    }
 
     seg.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-t]');
@@ -3554,9 +3570,9 @@ export function openSubscriptionDetailsModal(ctx, subId) {
 export function openMobileMoreModal(navigate) {
   const html = `
     <div class="stack" style="gap:10px">
+      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="reports">📊 التقارير والذكاء</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="budgets">🎯 الميزانيات والأهداف</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="subscriptions">🔄 الاشتراكات والمتكررة</button>
-      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="debts">🤝 الديون والأقساط</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="settings">⚙️ الإعدادات والنسخ الاحتياطي</button>
     </div>
   `;

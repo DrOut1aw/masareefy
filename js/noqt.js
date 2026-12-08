@@ -249,10 +249,12 @@ function sortNoqtChronological(list) {
 }
 
 export function renderDebtsSubTabs(activeSection) {
+  const sec = activeSection === 'noqt' ? 'noqt' : activeSection === 'contacts' ? 'contacts' : 'debts';
   return `
-    <div class="subtab-bar">
-      <button type="button" class="subtab-btn ${activeSection !== 'noqt' ? 'active' : ''}" data-debts-section="debts">🤝 الديون والسلف</button>
-      <button type="button" class="subtab-btn ${activeSection === 'noqt' ? 'active' : ''}" data-debts-section="noqt">🎁 النقوط والمجاملات</button>
+    <div class="subtab-bar subtab-bar-3">
+      <button type="button" class="subtab-btn ${sec === 'debts' ? 'active' : ''}" data-debts-section="debts">🤝 الديون والسلف</button>
+      <button type="button" class="subtab-btn ${sec === 'noqt' ? 'active' : ''}" data-debts-section="noqt">🎁 النقوط والمجاملات</button>
+      <button type="button" class="subtab-btn ${sec === 'contacts' ? 'active' : ''}" data-debts-section="contacts">👥 جهات الاتصال</button>
     </div>
   `;
 }
@@ -269,7 +271,8 @@ export function renderNoqtTab(ctx) {
     occasion: 'all',
     family: 'all'
   };
-  const collapsed = ctx.noqtCollapsedFamilies || new Set();
+  const expanded = ctx.noqtExpandedFamilies instanceof Set ? ctx.noqtExpandedFamilies : new Set();
+  const customNote = String(state.settings?.noqtCustomNote || '').trim();
 
   const contacts = state.contacts || [];
   const contactsById = new Map(contacts.map((c) => [c.id, c]));
@@ -346,6 +349,8 @@ export function renderNoqtTab(ctx) {
   };
 
   let bodyContentHtml = '';
+  let allVisibleFamiliesExpanded = false;
+  let visibleFamilyCount = 0;
 
   if (view === 'tree') {
     const filteredFamilies = families.filter((fam) => {
@@ -368,6 +373,10 @@ export function renderNoqtTab(ctx) {
       });
     });
 
+    visibleFamilyCount = filteredFamilies.length;
+    allVisibleFamiliesExpanded =
+      visibleFamilyCount > 0 && filteredFamilies.every((fam) => Boolean(q) || expanded.has(fam));
+
     const familyCardsHtml = filteredFamilies
       .map((fam) => {
         const famMembers = contacts
@@ -376,7 +385,8 @@ export function renderNoqtTab(ctx) {
         const famMemberIds = new Set(famMembers.map((m) => m.id));
         const famTxs = allNoqtTxs.filter((t) => famMemberIds.has(t.contactId));
         const fStats = computeNoqtStats(famTxs);
-        const isCollapsed = collapsed.has(fam);
+        const isExpanded = Boolean(q) || expanded.has(fam);
+        const isCollapsed = !isExpanded;
 
         const childrenMap = new Map();
         const roots = [];
@@ -570,9 +580,10 @@ export function renderNoqtTab(ctx) {
 
       <div class="card">
         <div class="card-header">
-          <div>
+          <div style="min-width:0;flex:1">
             <h3 class="card-title">🎁 النقوط والمجاملات وشجرة العائلات</h3>
             <small class="muted">إدارة المجاملات النقدية والعينية بربط شجري هرمي كامل</small>
+            ${customNote ? `<div class="noqt-custom-note-box">${escapeHtml(customNote)}</div>` : ''}
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-soft btn-sm" data-noqt-action="add-family">🌳 + إضافة عيلة جديدة</button>
@@ -586,6 +597,11 @@ export function renderNoqtTab(ctx) {
             <button type="button" class="tab-pill ${view === 'tree' ? 'active' : ''}" data-noqt-view="tree">🌳 شجرة العائلات (${families.length})</button>
             <button type="button" class="tab-pill ${view === 'timeline' ? 'active' : ''}" data-noqt-view="timeline">📋 السجل الزمني (${allNoqtTxs.length})</button>
           </div>
+          ${
+            view === 'tree' && visibleFamilyCount > 0
+              ? `<button type="button" class="btn btn-soft btn-sm" data-noqt-toggle-all="${allVisibleFamiliesExpanded ? 'collapse' : 'expand'}">${allVisibleFamiliesExpanded ? '⬆️ طي الكل' : '⬇️ توسيع الكل'}</button>`
+              : ''
+          }
         </div>
 
         <div class="filter-bar" style="margin-bottom:12px">
@@ -695,11 +711,11 @@ export function openNoqtMemberModal(ctx, opts = {}) {
 
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">العائلة</label>
-          <select class="select" id="nm-family">
-            <option value="">— بدون عائلة —</option>
-            ${families.map((f) => `<option value="${escapeHtml(f)}" ${initialFamily === f ? 'selected' : ''}>🌳 ${escapeHtml(f)}</option>`).join('')}
-          </select>
+          <label class="form-label">العائلة (اختياري)</label>
+          <input class="input" id="nm-family" list="nm-family-list" placeholder="اختر عائلة أو اكتب اسم عائلة..." value="${escapeHtml(initialFamily)}" />
+          <datalist id="nm-family-list">
+            ${families.map((f) => `<option value="${escapeHtml(f)}"></option>`).join('')}
+          </datalist>
         </div>
         <div class="form-group">
           <label class="form-label">الدائرة</label>
@@ -737,20 +753,32 @@ export function openNoqtMemberModal(ctx, opts = {}) {
     </form>
   `;
 
-  openModal(editMember ? 'تعديل بيانات الفرد' : 'إضافة فرد في الشجرة', html, (body) => {
+  const modalTitle = editMember
+    ? opts.fromDirectory
+      ? 'تعديل جهة الاتصال'
+      : 'تعديل بيانات الفرد'
+    : opts.fromDirectory
+      ? 'إضافة جهة اتصال جديدة'
+      : 'إضافة فرد في الشجرة';
+
+  openModal(modalTitle, html, (body) => {
     const famSel = body.querySelector('#nm-family');
     const parentSel = body.querySelector('#nm-parent');
 
-    famSel.addEventListener('change', () => {
-      parentSel.innerHTML = buildParentOptions(famSel.value, '');
-    });
+    const syncParents = () => {
+      const currentVal = parentSel.value;
+      parentSel.innerHTML = buildParentOptions(famSel.value, currentVal);
+    };
+    famSel.addEventListener('change', syncParents);
+    famSel.addEventListener('input', syncParents);
 
     body.querySelector('#noqt-member-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = body.querySelector('#nm-name').value.trim();
       if (!name) return;
       const familyName = famSel.value.trim();
-      const parentContactId = familyName ? parentSel.value || null : null;
+      const rawParentId = familyName ? parentSel.value || null : null;
+      const parentContactId = rawParentId && !excludedIds.has(rawParentId) ? rawParentId : null;
       const contactGroup = body.querySelector('#nm-group').value.trim();
       const relationDesc = body.querySelector('#nm-rel').value.trim();
       const phone = body.querySelector('#nm-phone').value.trim();
@@ -766,11 +794,26 @@ export function openNoqtMemberModal(ctx, opts = {}) {
         parentContactId,
         relationDesc,
         contactGroup,
-        isNoqtMember: true,
+        isNoqtMember: opts.fromDirectory
+          ? Boolean(editMember?.isNoqtMember || familyName || parentContactId)
+          : true,
         createdAt: editMember?.createdAt || new Date().toISOString()
       };
 
       await db.put('contacts', item);
+
+      // Propagate edited name/phone immediately to linked debts and transactions
+      if (editMember && (editMember.name !== name || (editMember.phone || '') !== phone)) {
+        const linkedDebts = (state.debts || [])
+          .filter((d) => d.contactId === item.id)
+          .map((d) => ({ ...d, personName: name, phone }));
+        if (linkedDebts.length > 0) await db.putMany('debts', linkedDebts);
+
+        const linkedTxs = (state.transactions || [])
+          .filter((t) => t.contactId === item.id)
+          .map((t) => ({ ...t, personName: name }));
+        if (linkedTxs.length > 0) await db.putMany('transactions', linkedTxs);
+      }
 
       if (familyName) {
         const existingFams = Array.isArray(state.settings.noqtFamilies)
@@ -784,7 +827,7 @@ export function openNoqtMemberModal(ctx, opts = {}) {
       }
 
       closeModal();
-      showToast(editMember ? 'تم تحديث بيانات الفرد ✓' : 'تمت إضافة الفرد بنجاح 👤');
+      showToast(editMember ? 'تم تحديث البيانات بنجاح ✓' : 'تمت الإضافة بنجاح 👤');
       await refresh();
       if (opts.onSaved) opts.onSaved(item);
     });
@@ -851,6 +894,7 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
           <label class="form-label" style="margin:0">الشخص *</label>
           <button type="button" class="btn btn-soft btn-sm" id="nq-toggle-quick-member">+ فرد جديد</button>
         </div>
+        <input type="search" class="input" id="nq-contact-search" placeholder="🔍 ابحث بسرعة في جهات الاتصال بالاسم أو العائلة..." style="margin-bottom:6px" />
         <select required class="select" id="nq-contact">
           ${buildContactOpts(contacts, defaultContactId)}
         </select>
@@ -947,7 +991,32 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
     const giftInput = body.querySelector('#nq-gift-desc');
     const exWrap = body.querySelector('#nq-ex-wrap');
     const contactSel = body.querySelector('#nq-contact');
+    const contactSearchInput = body.querySelector('#nq-contact-search');
     const qmBox = body.querySelector('#nq-quick-member-box');
+
+    const refreshContactSelect = (preferredId) => {
+      const qVal = (contactSearchInput?.value || '').trim().toLowerCase();
+      const map = new Map(localContacts.map((c) => [c.id, c]));
+      const filteredList = qVal
+        ? localContacts.filter((c) => {
+            const hay = `${c.name || ''} ${getContactLineage(c, map)} ${c.familyName || ''} ${c.relationDesc || ''} ${c.phone || ''}`.toLowerCase();
+            return hay.includes(qVal);
+          })
+        : localContacts;
+      const keepId =
+        preferredId && filteredList.some((c) => c.id === preferredId)
+          ? preferredId
+          : filteredList[0]?.id || '';
+      contactSel.innerHTML = filteredList.length
+        ? buildContactOpts(filteredList, keepId)
+        : `<option value="">-- لا توجد نتائج مطابقة --</option>`;
+    };
+
+    if (contactSearchInput) {
+      contactSearchInput.addEventListener('input', () => {
+        refreshContactSelect(contactSel.value);
+      });
+    }
 
     dirSeg.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-d]');
@@ -999,6 +1068,7 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
       };
       await db.put('contacts', newContact);
       localContacts.push(newContact);
+      if (contactSearchInput) contactSearchInput.value = '';
       contactSel.innerHTML = buildContactOpts(localContacts, newContact.id);
       body.querySelector('#nq-qm-name').value = '';
       qmBox.classList.add('hidden');
@@ -1198,21 +1268,8 @@ export function openMemberProfileModal(ctx, contactId) {
       openNoqtMemberModal(ctx, { editMember: member, onSaved: reopen });
     });
 
-    body.querySelector('#mp-del').addEventListener('click', async () => {
-      const linkedDebts = (ctx.state.debts || []).filter((d) => d.contactId === member.id);
-      if (linkedDebts.length > 0) {
-        showToast('لا يمكن حذف الفرد لوجود ديون مرتبطة به في قسم الديون');
-        return;
-      }
-      if (!confirm(`هل تريد حذف «${member.name}» من شجرة العائلات؟`)) return;
-      for (const ch of children) {
-        ch.parentContactId = member.parentContactId || null;
-        await db.put('contacts', ch);
-      }
-      await db.delete('contacts', member.id);
-      closeModal();
-      showToast('تم حذف الفرد');
-      await refresh();
+    body.querySelector('#mp-del').addEventListener('click', () => {
+      openSafeDeleteContactModal(ctx, member.id);
     });
 
     body.querySelector('#mp-add-noqt').addEventListener('click', () => {
@@ -1732,12 +1789,31 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
   const fOcc = root.querySelector('#noqt-filter-occ');
   if (fOcc) fOcc.addEventListener('change', (e) => { ctx.noqtFilters.occasion = e.target.value; renderCurrentTab(); });
 
+  root.querySelectorAll('[data-noqt-toggle-all]').forEach((el) => {
+    el.addEventListener('click', () => {
+      if (!(ctx.noqtExpandedFamilies instanceof Set)) {
+        ctx.noqtExpandedFamilies = new Set();
+      }
+      if (el.dataset.noqtToggleAll === 'expand') {
+        for (const f of getAllNoqtFamilies(ctx.state)) {
+          ctx.noqtExpandedFamilies.add(f);
+        }
+      } else {
+        ctx.noqtExpandedFamilies.clear();
+      }
+      renderCurrentTab();
+    });
+  });
+
   root.querySelectorAll('[data-toggle-family]').forEach((el) => {
     el.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
+      if (!(ctx.noqtExpandedFamilies instanceof Set)) {
+        ctx.noqtExpandedFamilies = new Set();
+      }
       const fam = el.dataset.toggleFamily;
-      if (ctx.noqtCollapsedFamilies.has(fam)) ctx.noqtCollapsedFamilies.delete(fam);
-      else ctx.noqtCollapsedFamilies.add(fam);
+      if (ctx.noqtExpandedFamilies.has(fam)) ctx.noqtExpandedFamilies.delete(fam);
+      else ctx.noqtExpandedFamilies.add(fam);
       renderCurrentTab();
     });
   });
@@ -1775,7 +1851,9 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
         await db.putMany('contacts', moved);
       }
 
-      ctx.noqtCollapsedFamilies.delete(fam);
+      if (ctx.noqtExpandedFamilies instanceof Set) {
+        ctx.noqtExpandedFamilies.delete(fam);
+      }
       if (ctx.noqtFilters.family === fam) ctx.noqtFilters.family = 'all';
       showToast(
         members.length > 0
@@ -1848,6 +1926,523 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
       await db.delete('transactions', el.dataset.noqtDel);
       showToast('تم حذف السجل');
       await ctx.refresh();
+    });
+  });
+}
+
+/* ==================== UNIFIED CONTACTS DIRECTORY ==================== */
+
+function computeContactDebtSummary(contactId, state) {
+  const debts = (state.debts || []).filter((d) => d.contactId === contactId);
+  let owedToMeNet = 0;
+  let iOweNet = 0;
+
+  for (const d of debts) {
+    const total = Number(d.totalAmount) || 0;
+    const paid = Number(d.paidAmount) || 0;
+    const rem = Math.max(0, total - paid);
+
+    if (d.debtDirection === 'repay_in') {
+      owedToMeNet -= total;
+      continue;
+    }
+    if (d.debtDirection === 'repay_out') {
+      iOweNet -= total;
+      continue;
+    }
+    if (d.type === 'owed_to_me') owedToMeNet += rem;
+    else iOweNet += rem;
+  }
+
+  return {
+    count: debts.length,
+    net: owedToMeNet - iOweNet,
+    owedToMeRemaining: Math.max(0, owedToMeNet),
+    iOweRemaining: Math.max(0, iOweNet)
+  };
+}
+
+export function renderContactsTab(ctx) {
+  const { state } = ctx;
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const hide = !!state.settings.hideBalances;
+  const filter = ctx.contactsFilter || 'all';
+  const q = (ctx.contactsSearch || '').trim().toLowerCase();
+
+  const contacts = [...(state.contacts || [])].sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''), 'ar')
+  );
+  const contactsById = new Map(contacts.map((c) => [c.id, c]));
+
+  const noqtByContact = new Map();
+  for (const tx of state.transactions || []) {
+    if (!tx.isNoqt || !tx.contactId) continue;
+    if (!noqtByContact.has(tx.contactId)) noqtByContact.set(tx.contactId, []);
+    noqtByContact.get(tx.contactId).push(tx);
+  }
+
+  const enriched = contacts.map((contact) => {
+    const debtStats = computeContactDebtSummary(contact.id, state);
+    const noqtTxs = noqtByContact.get(contact.id) || [];
+    const noqtStats = computeNoqtStats(noqtTxs);
+    const lineage = getContactLineage(contact, contactsById);
+    return {
+      contact,
+      lineage,
+      debtStats,
+      noqtStats
+    };
+  });
+
+  const countAll = enriched.length;
+  const countNoqt = enriched.filter((x) => x.noqtStats.totalCount > 0).length;
+  const countDebts = enriched.filter((x) => x.debtStats.count > 0).length;
+  const countBoth = enriched.filter(
+    (x) => x.noqtStats.totalCount > 0 && x.debtStats.count > 0
+  ).length;
+  const countEmpty = enriched.filter(
+    (x) => x.noqtStats.totalCount === 0 && x.debtStats.count === 0
+  ).length;
+
+  const filtered = enriched.filter(({ contact, lineage, debtStats, noqtStats }) => {
+    if (filter === 'noqt' && noqtStats.totalCount === 0) return false;
+    if (filter === 'debts' && debtStats.count === 0) return false;
+    if (filter === 'both' && !(noqtStats.totalCount > 0 && debtStats.count > 0)) return false;
+    if (filter === 'empty' && (noqtStats.totalCount > 0 || debtStats.count > 0)) return false;
+
+    if (q) {
+      const hay = [
+        contact.name || '',
+        lineage,
+        contact.familyName || '',
+        contact.relationDesc || '',
+        contact.contactGroup || '',
+        contact.note || '',
+        contact.phone || ''
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  return `
+    <div class="stack">
+      ${renderDebtsSubTabs('contacts')}
+
+      <div class="card">
+        <div class="card-header">
+          <div style="min-width:0;flex:1">
+            <h3 class="card-title">👥 دليل جهات الاتصال الموحد (${countAll})</h3>
+            <small class="muted">إدارة مركزية شاملة للأشخاص عبر الديون والنقوط — تعديل، دمج المكررات، وحذف آمن</small>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary btn-sm" data-contacts-action="add">+ إضافة جهة اتصال</button>
+          </div>
+        </div>
+
+        <div class="filter-bar" style="margin-bottom:12px">
+          <input type="search" id="contacts-dir-search" class="input" placeholder="🔍 ابحث بالاسم، العائلة، النسب، القرابة، الهاتف، أو الملاحظات..." value="${escapeHtml(ctx.contactsSearch || '')}" />
+        </div>
+
+        <div class="tabs-row">
+          <button type="button" class="tab-pill ${filter === 'all' ? 'active' : ''}" data-contacts-filter="all">الكل (${countAll})</button>
+          <button type="button" class="tab-pill ${filter === 'noqt' ? 'active' : ''}" data-contacts-filter="noqt">لهم نقوط (${countNoqt})</button>
+          <button type="button" class="tab-pill ${filter === 'debts' ? 'active' : ''}" data-contacts-filter="debts">لهم ديون (${countDebts})</button>
+          <button type="button" class="tab-pill ${filter === 'both' ? 'active' : ''}" data-contacts-filter="both">مشتركين في الاثنين (${countBoth})</button>
+          <button type="button" class="tab-pill ${filter === 'empty' ? 'active' : ''}" data-contacts-filter="empty">بدون معاملات (${countEmpty})</button>
+        </div>
+
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state">لا توجد جهات اتصال مطابقة للبحث أو الفلتر الحالي.</div>`
+            : `<div class="grid-2">
+                ${filtered
+                  .map(({ contact, lineage, debtStats, noqtStats }) => {
+                    const hasFamilyOrParent = Boolean(contact.familyName || contact.parentContactId);
+                    const debtBadgeHtml =
+                      debtStats.count === 0
+                        ? `<span class="muted" style="font-size:12px">لا توجد ديون</span>`
+                        : debtStats.net > 0
+                          ? `<span class="badge badge-ok">لك عنده ${formatMoney(debtStats.net, currency, hide)}</span>`
+                          : debtStats.net < 0
+                            ? `<span class="badge badge-danger">عليك له ${formatMoney(Math.abs(debtStats.net), currency, hide)}</span>`
+                            : `<span class="badge badge-info">الحساب خالص</span>`;
+
+                    const noqtBadgesHtml =
+                      noqtStats.totalCount === 0
+                        ? `<span class="muted" style="font-size:12px">لا توجد مجاملات</span>`
+                        : `${renderCashTripleBadges(noqtStats, currency, hide)}${renderInKindColoredBadges(noqtStats)}`;
+
+                    return `
+                      <div class="card contact-dir-card">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                          <div style="min-width:0;flex:1">
+                            <button type="button" class="tree-member-name" data-contact-dir-profile="${escapeHtml(contact.id)}" style="font-size:16px">
+                              👤 ${escapeHtml(contact.name)}
+                            </button>
+                            ${
+                              hasFamilyOrParent
+                                ? `<div class="muted" style="font-size:12px;margin-top:2px;overflow-wrap:anywhere">🌳 ${escapeHtml(lineage)}</div>`
+                                : ''
+                            }
+                            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+                              ${contact.contactGroup ? `<span class="badge badge-info">${escapeHtml(contact.contactGroup)}</span>` : ''}
+                              ${contact.relationDesc ? `<span class="badge badge-ok">${escapeHtml(contact.relationDesc)}</span>` : ''}
+                              ${contact.phone ? `<span class="badge" style="background:var(--border);color:var(--text)">📞 ${escapeHtml(contact.phone)}</span>` : ''}
+                            </div>
+                            ${contact.note ? `<div class="muted" style="font-size:12px;margin-top:5px;overflow-wrap:anywhere">📝 ${escapeHtml(contact.note)}</div>` : ''}
+                          </div>
+                        </div>
+
+                        <div class="contact-dir-summaries">
+                          <div class="contact-dir-summary-box">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                              <small class="muted" style="font-weight:700">🤝 الديون</small>
+                              <span class="badge" style="background:var(--border);color:var(--text-muted)">${debtStats.count}</span>
+                            </div>
+                            <div style="display:flex;gap:5px;flex-wrap:wrap">${debtBadgeHtml}</div>
+                          </div>
+
+                          <div class="contact-dir-summary-box">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                              <small class="muted" style="font-weight:700">🎁 النقوط</small>
+                              <span class="badge" style="background:var(--border);color:var(--text-muted)">${noqtStats.totalCount}</span>
+                            </div>
+                            <div style="display:flex;gap:5px;flex-wrap:wrap">${noqtBadgesHtml}</div>
+                          </div>
+                        </div>
+
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:10px">
+                          <button type="button" class="btn btn-soft btn-sm" data-contact-dir-edit="${escapeHtml(contact.id)}">✏️ تعديل</button>
+                          <button type="button" class="btn btn-outline btn-sm" data-contact-dir-merge="${escapeHtml(contact.id)}">🔗 دمج</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-contact-dir-del="${escapeHtml(contact.id)}">🗑️ حذف</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+}
+
+export function openMergeContactModal(ctx, sourceContactId) {
+  const { state, refresh } = ctx;
+  const contacts = state.contacts || [];
+  const contactsById = new Map(contacts.map((c) => [c.id, c]));
+  const source = contactsById.get(sourceContactId);
+  if (!source) return;
+
+  const candidates = contacts
+    .filter((c) => c.id !== source.id)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+
+  if (candidates.length === 0) {
+    showToast('لا توجد جهة اتصال أخرى للدمج معها');
+    return;
+  }
+
+  const linkedDebts = (state.debts || []).filter((d) => d.contactId === source.id);
+  const linkedTxs = (state.transactions || []).filter((t) => t.contactId === source.id);
+  const linkedNoqtCount = linkedTxs.filter((t) => t.isNoqt).length;
+  const linkedChildren = contacts.filter((c) => c.parentContactId === source.id);
+
+  const buildTargetOpts = (list, selectedId) => {
+    if (!list.length) return `<option value="">-- لا توجد نتائج مطابقة --</option>`;
+    return list
+      .map((c) => {
+        const lineage = getContactLineage(c, contactsById);
+        const phonePart = c.phone ? ` (${c.phone})` : '';
+        return `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>👤 ${escapeHtml(lineage)}${escapeHtml(phonePart)}</option>`;
+      })
+      .join('');
+  };
+
+  const html = `
+    <form id="merge-contact-form" class="stack" style="gap:12px">
+      <div style="padding:12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+        <div style="font-weight:800;font-size:14px;margin-bottom:4px">جهة الاتصال المكررة (سيتم نقل بياناتها ثم حذفها):</div>
+        <div style="font-size:15px;font-weight:700">👤 ${escapeHtml(getContactLineage(source, contactsById))}</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">
+          سيتم نقل: <strong>${linkedDebts.length}</strong> دين • <strong>${linkedNoqtCount}</strong> سجل نقوط • <strong>${linkedTxs.length}</strong> معاملة إجمالاً • <strong>${linkedChildren.length}</strong> فرع/ابن في الشجرة.
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-bottom:0">
+        <label class="form-label">اختر جهة الاتصال الأساسية التي سيتم الدمج إليها *</label>
+        <input type="search" class="input" id="merge-target-search" placeholder="🔍 ابحث بالاسم أو العائلة أو الهاتف..." style="margin-bottom:6px" />
+        <select required class="select" id="merge-target-select">
+          ${buildTargetOpts(candidates, candidates[0]?.id || '')}
+        </select>
+      </div>
+
+      <div style="padding:10px 12px;background:var(--accent-soft);border:1px solid var(--border);border-radius:12px;font-size:12px">
+        سيتم الحفاظ على البيانات غير الموجودة في الشخص الأساسي (مثل الهاتف أو العائلة أو القرابة أو الملاحظات)، ومنع أي حلقات دائرية في شجرة العائلات تلقائياً.
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-full">🔗 تأكيد الدمج ونقل جميع السجلات</button>
+    </form>
+  `;
+
+  openModal(`دمج — ${source.name}`, html, (body) => {
+    const searchEl = body.querySelector('#merge-target-search');
+    const selectEl = body.querySelector('#merge-target-select');
+
+    searchEl.addEventListener('input', () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = q
+        ? candidates.filter((c) => {
+            const hay = `${c.name || ''} ${getContactLineage(c, contactsById)} ${c.familyName || ''} ${c.phone || ''} ${c.relationDesc || ''}`.toLowerCase();
+            return hay.includes(q);
+          })
+        : candidates;
+      const keep = filtered.some((c) => c.id === selectEl.value)
+        ? selectEl.value
+        : filtered[0]?.id || '';
+      selectEl.innerHTML = buildTargetOpts(filtered, keep);
+    });
+
+    body.querySelector('#merge-contact-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const targetId = selectEl.value;
+      const target = contactsById.get(targetId);
+      if (!target || target.id === source.id) {
+        showToast('اختر جهة اتصال أساسية صالحة');
+        return;
+      }
+
+      // 1. Move all debts from source to target
+      const updatedDebts = linkedDebts.map((d) => ({
+        ...d,
+        contactId: target.id,
+        personName: target.name,
+        phone: target.phone || source.phone || d.phone || ''
+      }));
+      if (updatedDebts.length > 0) await db.putMany('debts', updatedDebts);
+
+      // 2. Move all transactions (Noqt & debt-linked) from source to target
+      const updatedTxs = linkedTxs.map((t) => ({
+        ...t,
+        contactId: target.id,
+        personName: target.name
+      }));
+      if (updatedTxs.length > 0) await db.putMany('transactions', updatedTxs);
+
+      // 3. Merge missing metadata onto target & prevent cycles / self-links in tree
+      const sourceDescendants = getDescendantIds(source.id, contacts);
+      let nextTargetParentId = target.parentContactId || null;
+      if (nextTargetParentId === source.id || sourceDescendants.has(target.id)) {
+        nextTargetParentId =
+          source.parentContactId && source.parentContactId !== target.id
+            ? source.parentContactId
+            : null;
+      }
+      if (nextTargetParentId === target.id) nextTargetParentId = null;
+
+      const mergedNote =
+        target.note && source.note && target.note.trim() !== source.note.trim()
+          ? `${target.note.trim()} | ${source.note.trim()}`
+          : target.note || source.note || '';
+
+      const mergedFamily = (target.familyName || source.familyName || '').trim();
+      const updatedTarget = {
+        ...target,
+        phone: target.phone || source.phone || '',
+        familyName: mergedFamily,
+        parentContactId: mergedFamily ? nextTargetParentId : null,
+        relationDesc: target.relationDesc || source.relationDesc || '',
+        contactGroup: target.contactGroup || source.contactGroup || '',
+        note: mergedNote,
+        isNoqtMember: Boolean(
+          target.isNoqtMember || source.isNoqtMember || mergedFamily || nextTargetParentId
+        )
+      };
+
+      const contactsToSave = [updatedTarget];
+
+      // 4. Reparent all children of source to target (excluding target itself to prevent self-loop)
+      for (const ch of linkedChildren) {
+        if (ch.id === target.id) continue;
+        contactsToSave.push({
+          ...ch,
+          parentContactId: target.id,
+          familyName: mergedFamily || ch.familyName || ''
+        });
+      }
+
+      await db.putMany('contacts', contactsToSave);
+
+      // 5. Delete duplicate source contact
+      await db.delete('contacts', source.id);
+
+      closeModal();
+      showToast(`تم دمج «${source.name}» داخل «${target.name}» بنجاح 🔗`);
+      await refresh();
+    });
+  });
+}
+
+export function openSafeDeleteContactModal(ctx, contactId) {
+  const { state, refresh } = ctx;
+  const contacts = state.contacts || [];
+  const contact = contacts.find((c) => c.id === contactId);
+  if (!contact) return;
+
+  const linkedDebts = (state.debts || []).filter((d) => d.contactId === contact.id);
+  const linkedTxs = (state.transactions || []).filter((t) => t.contactId === contact.id);
+  const linkedNoqt = linkedTxs.filter((t) => t.isNoqt);
+  const children = contacts.filter((c) => c.parentContactId === contact.id);
+
+  const hasLinkedRecords = linkedDebts.length > 0 || linkedNoqt.length > 0;
+  const otherContactsCount = contacts.filter((c) => c.id !== contact.id).length;
+
+  const performDelete = async () => {
+    // 1. Unlink children cleanly (parentContactId = null)
+    if (children.length > 0) {
+      const unlinkedChildren = children.map((ch) => ({
+        ...ch,
+        parentContactId: null
+      }));
+      await db.putMany('contacts', unlinkedChildren);
+    }
+
+    // 2. Preserve personName cleanly on old debts & transactions so no record shows undefined
+    if (linkedDebts.length > 0) {
+      const detachedDebts = linkedDebts.map((d) => ({
+        ...d,
+        contactId: '',
+        personName: d.personName || contact.name
+      }));
+      await db.putMany('debts', detachedDebts);
+    }
+
+    if (linkedTxs.length > 0) {
+      const detachedTxs = linkedTxs.map((t) => ({
+        ...t,
+        contactId: '',
+        personName: t.personName || contact.name
+      }));
+      await db.putMany('transactions', detachedTxs);
+    }
+
+    // 3. Delete contact
+    await db.delete('contacts', contact.id);
+    closeModal();
+    showToast(`تم حذف «${contact.name}» بأمان`);
+    await refresh();
+  };
+
+  const html = hasLinkedRecords
+    ? `
+      <div class="stack" style="gap:12px">
+        <div style="padding:12px;border-radius:12px;background:rgba(244,63,94,0.12);border:1px solid rgba(244,63,94,0.35)">
+          <div style="font-weight:800;font-size:14px;margin-bottom:6px;color:var(--danger)">⚠️ تنبيه: جهة الاتصال مرتبطة بسجلات قائمة</div>
+          <div style="font-size:13px;line-height:1.7">
+            الشخص <strong>«${escapeHtml(contact.name)}»</strong> مرتبط حالياً بـ:
+            <ul style="margin:6px 0 0;padding-right:18px">
+              ${linkedDebts.length > 0 ? `<li><strong>${linkedDebts.length}</strong> معاملة في الديون والسلف</li>` : ''}
+              ${linkedNoqt.length > 0 ? `<li><strong>${linkedNoqt.length}</strong> سجل في النقوط والمجاملات</li>` : ''}
+              ${children.length > 0 ? `<li><strong>${children.length}</strong> فرد/ابن مرتبط تحته في الشجرة (سيتم فك ربطهم ليصبحوا مستقلين)</li>` : ''}
+            </ul>
+          </div>
+        </div>
+
+        <div style="padding:10px 12px;border-radius:12px;background:var(--bg-elev);border:1px solid var(--border);font-size:13px;line-height:1.6">
+          💡 <strong>التوصية:</strong> إذا كان هذا الاسم مكرراً، يُنصح بـ <strong>«دمجه مع جهة اتصال أخرى»</strong> للحفاظ على جميع الديون والنقوط مجمّعة تحت شخص واحد.
+          أما عند الحذف الصريح فستبقى المعاملات القديمة محفوظة باسم الشخص دون أن تُمسح أو تظهر كـ <code>undefined</code>.
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${
+            otherContactsCount > 0
+              ? `<button type="button" class="btn btn-primary btn-full" id="sd-merge-btn">🔗 دمجه مع جهة اتصال أخرى (مُوصى به)</button>`
+              : ''
+          }
+          <button type="button" class="btn btn-danger btn-full" id="sd-confirm-del">🗑️ تأكيد الحذف الصريح لجهة الاتصال</button>
+          <button type="button" class="btn btn-outline btn-full" id="sd-cancel">إلغاء</button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="stack" style="gap:12px">
+        <div style="padding:12px;border-radius:12px;background:var(--bg-elev);border:1px solid var(--border);font-size:14px;line-height:1.6">
+          هل تريد حذف جهة الاتصال <strong>«${escapeHtml(contact.name)}»</strong>؟
+          <div class="muted" style="font-size:12px;margin-top:4px">
+            لا توجد أي ديون أو سجلات نقوط مرتبطة بها${children.length > 0 ? `، وسيتم فك ربط ${children.length} فرع/ابن في الشجرة بأمان` : ''}.
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+          <button type="button" class="btn btn-outline" id="sd-cancel">إلغاء</button>
+          <button type="button" class="btn btn-danger" id="sd-confirm-del">🗑️ تأكيد الحذف</button>
+        </div>
+      </div>
+    `;
+
+  openModal(`حذف — ${contact.name}`, html, (body) => {
+    const mergeBtn = body.querySelector('#sd-merge-btn');
+    if (mergeBtn) {
+      mergeBtn.addEventListener('click', () => {
+        openMergeContactModal(ctx, contact.id);
+      });
+    }
+    body.querySelector('#sd-confirm-del').addEventListener('click', performDelete);
+    body.querySelector('#sd-cancel').addEventListener('click', closeModal);
+  });
+}
+
+export function bindContactsEvents(root, ctx, renderCurrentTab) {
+  const searchInput = root.querySelector('#contacts-dir-search');
+  if (searchInput) {
+    searchInput.addEventListener('input', (e) => {
+      ctx.contactsSearch = e.target.value;
+      renderCurrentTab();
+      const el = document.getElementById('contacts-dir-search');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }
+
+  root.querySelectorAll('[data-contacts-filter]').forEach((el) => {
+    el.addEventListener('click', () => {
+      ctx.contactsFilter = el.dataset.contactsFilter;
+      renderCurrentTab();
+    });
+  });
+
+  root.querySelectorAll('[data-contacts-action="add"]').forEach((el) => {
+    el.addEventListener('click', () => {
+      openNoqtMemberModal(ctx, { fromDirectory: true });
+    });
+  });
+
+  root.querySelectorAll('[data-contact-dir-profile]').forEach((el) => {
+    el.addEventListener('click', () => {
+      openMemberProfileModal(ctx, el.dataset.contactDirProfile);
+    });
+  });
+
+  root.querySelectorAll('[data-contact-dir-edit]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const contact = (ctx.state.contacts || []).find((c) => c.id === el.dataset.contactDirEdit);
+      if (contact) openNoqtMemberModal(ctx, { editMember: contact, fromDirectory: true });
+    });
+  });
+
+  root.querySelectorAll('[data-contact-dir-merge]').forEach((el) => {
+    el.addEventListener('click', () => {
+      openMergeContactModal(ctx, el.dataset.contactDirMerge);
+    });
+  });
+
+  root.querySelectorAll('[data-contact-dir-del]').forEach((el) => {
+    el.addEventListener('click', () => {
+      openSafeDeleteContactModal(ctx, el.dataset.contactDirDel);
     });
   });
 }

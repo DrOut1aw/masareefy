@@ -24,8 +24,10 @@ import {
   syncNow
 } from './cloudSync.js';
 import {
+  bindContactsEvents,
   bindNoqtEvents,
   openNoqtModal,
+  renderContactsTab,
   renderNoqtTab
 } from './noqt.js';
 import {
@@ -78,7 +80,7 @@ const PAGE_TITLES = {
   transactions: 'المعاملات',
   wallets: 'المحافظ',
   budgets: 'الميزانيات والأهداف',
-  debts: 'الديون والأقساط',
+  debts: 'الديون والنقوط',
   subscriptions: 'الاشتراكات والمتكررة',
   reports: 'التقارير والذكاء',
   settings: 'الإعدادات'
@@ -92,7 +94,7 @@ const ctx = {
   debtTab: 'all',
   debtSearch: '',
   noqtView: 'tree',
-  noqtCollapsedFamilies: new Set(),
+  noqtExpandedFamilies: new Set(),
   noqtFilters: {
     search: '',
     direction: 'all',
@@ -100,6 +102,8 @@ const ctx = {
     occasion: 'all',
     family: 'all'
   },
+  contactsFilter: 'all',
+  contactsSearch: '',
   subTab: 'all',
   settingsCatTab: 'expense',
   filters: {
@@ -135,7 +139,7 @@ function navigate(tab) {
     b.classList.toggle('active', b.dataset.tab === targetTab);
   });
   document.querySelectorAll('#bottom-nav .bnav-item').forEach((b) => {
-    const isMoreTarget = ['budgets', 'debts', 'subscriptions', 'settings'].includes(targetTab);
+    const isMoreTarget = ['reports', 'budgets', 'subscriptions', 'settings'].includes(targetTab);
     b.classList.toggle('active', b.dataset.tab === targetTab || (isMoreTarget && b.dataset.tab === 'more'));
   });
   renderCurrentTab();
@@ -159,7 +163,12 @@ function renderCurrentTab() {
       root.innerHTML = renderBudgets(ctx);
       break;
     case 'debts':
-      root.innerHTML = ctx.debtsSection === 'noqt' ? renderNoqtTab(ctx) : renderDebts(ctx);
+      root.innerHTML =
+        ctx.debtsSection === 'noqt'
+          ? renderNoqtTab(ctx)
+          : ctx.debtsSection === 'contacts'
+            ? renderContactsTab(ctx)
+            : renderDebts(ctx);
       break;
     case 'subscriptions':
       root.innerHTML = renderSubscriptions(ctx);
@@ -190,7 +199,7 @@ function bindDynamicEvents(root) {
     el.addEventListener('click', () => openTransactionModal(ctx, el.dataset.openTx));
   });
 
-  // Sub-tabs inside Debts screen (Debts vs Noqt)
+  // Sub-tabs inside Debts & Noqt screen (Debts / Noqt / Contacts)
   root.querySelectorAll('[data-debts-section]').forEach((el) => {
     el.addEventListener('click', () => {
       ctx.debtsSection = el.dataset.debtsSection;
@@ -200,6 +209,8 @@ function bindDynamicEvents(root) {
 
   if (ctx.activeTab === 'debts' && ctx.debtsSection === 'noqt') {
     bindNoqtEvents(root, ctx, renderCurrentTab);
+  } else if (ctx.activeTab === 'debts' && ctx.debtsSection === 'contacts') {
+    bindContactsEvents(root, ctx, renderCurrentTab);
   }
 
   // Edit / delete transaction & receipt view
@@ -490,6 +501,19 @@ function bindDynamicEvents(root) {
       showToast('تم تحديث المحفظة الافتراضية 👛');
       await refresh();
     });
+  }
+  const noqtNoteInput = root.querySelector('#setting-noqt-note');
+  const saveNoqtNoteBtn = root.querySelector('#save-noqt-note-btn');
+  if (noqtNoteInput) {
+    const saveNoqtNote = async (notify) => {
+      ctx.state.settings.noqtCustomNote = noqtNoteInput.value;
+      await db.put('settings', ctx.state.settings);
+      if (notify) showToast('تم حفظ ملاحظة قسم النقوط ✓');
+    };
+    noqtNoteInput.addEventListener('change', () => saveNoqtNote(false));
+    if (saveNoqtNoteBtn) {
+      saveNoqtNoteBtn.addEventListener('click', () => saveNoqtNote(true));
+    }
   }
   const restoreInput = root.querySelector('#restore-json-input');
   if (restoreInput) {

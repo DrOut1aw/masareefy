@@ -228,7 +228,13 @@ export async function loadAllState() {
     debts,
     recurring,
     goals,
-    settings: settings || { ...DEFAULT_SETTINGS }
+    settings: {
+      ...DEFAULT_SETTINGS,
+      noqtFamilies: [],
+      noqtCustomNote: '',
+      ...(settings || {}),
+      id: 'main'
+    }
   };
 }
 
@@ -236,7 +242,7 @@ export async function exportFullBackup() {
   const state = await loadAllState();
   return {
     app: 'Masareefy',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     data: state
   };
@@ -250,15 +256,34 @@ export async function importFullBackup(backupObj) {
   for (const storeName of STORES) {
     await db.clear(storeName);
   }
-  if (Array.isArray(d.wallets)) await db.putMany('wallets', d.wallets);
-  if (Array.isArray(d.categories)) await db.putMany('categories', d.categories);
-  if (Array.isArray(d.transactions)) await db.putMany('transactions', d.transactions);
-  if (Array.isArray(d.budgets)) await db.putMany('budgets', d.budgets);
-  if (Array.isArray(d.contacts)) await db.putMany('contacts', d.contacts);
-  if (Array.isArray(d.debts)) await db.putMany('debts', d.debts);
-  if (Array.isArray(d.recurring)) await db.putMany('recurring', d.recurring);
-  if (Array.isArray(d.goals)) await db.putMany('goals', d.goals);
-  if (d.settings) await db.put('settings', { ...DEFAULT_SETTINGS, ...d.settings, id: 'main' });
+  if (Array.isArray(d.wallets) && d.wallets.length) await db.putMany('wallets', d.wallets);
+  if (Array.isArray(d.categories) && d.categories.length) await db.putMany('categories', d.categories);
+  if (Array.isArray(d.transactions) && d.transactions.length) await db.putMany('transactions', d.transactions);
+  if (Array.isArray(d.budgets) && d.budgets.length) await db.putMany('budgets', d.budgets);
+  if (Array.isArray(d.contacts) && d.contacts.length) await db.putMany('contacts', d.contacts);
+  if (Array.isArray(d.debts) && d.debts.length) await db.putMany('debts', d.debts);
+  if (Array.isArray(d.recurring) && d.recurring.length) await db.putMany('recurring', d.recurring);
+  if (Array.isArray(d.goals) && d.goals.length) await db.putMany('goals', d.goals);
+
+  const rawSettings = d.settings && typeof d.settings === 'object' ? d.settings : {};
+  const mergedSettings = {
+    ...DEFAULT_SETTINGS,
+    noqtFamilies: [],
+    noqtCustomNote: '',
+    ...rawSettings,
+    subscriptions: Array.isArray(rawSettings.subscriptions)
+      ? rawSettings.subscriptions
+      : Array.isArray(d.subscriptions)
+        ? d.subscriptions
+        : [],
+    customBalanceCards: Array.isArray(rawSettings.customBalanceCards)
+      ? rawSettings.customBalanceCards
+      : [],
+    noqtFamilies: Array.isArray(rawSettings.noqtFamilies) ? rawSettings.noqtFamilies : [],
+    noqtCustomNote: typeof rawSettings.noqtCustomNote === 'string' ? rawSettings.noqtCustomNote : '',
+    id: 'main'
+  };
+  await db.put('settings', mergedSettings);
   await migrateLegacyDebtsToContacts();
 }
 
