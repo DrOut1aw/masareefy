@@ -24,6 +24,11 @@ import {
   syncNow
 } from './cloudSync.js';
 import {
+  bindNoqtEvents,
+  openNoqtModal,
+  renderNoqtTab
+} from './noqt.js';
+import {
   applyVisualSettings,
   closeModal,
   computeContactLedger,
@@ -83,8 +88,19 @@ const ctx = {
   state: null,
   activeTab: 'dashboard',
   selectedMonth: currentMonthKey(),
+  debtsSection: 'debts',
   debtTab: 'all',
   debtSearch: '',
+  noqtView: 'tree',
+  noqtCollapsedFamilies: new Set(),
+  noqtFilters: {
+    search: '',
+    direction: 'all',
+    status: 'all',
+    giftType: 'all',
+    occasion: 'all',
+    family: 'all'
+  },
   subTab: 'all',
   settingsCatTab: 'expense',
   filters: {
@@ -144,7 +160,7 @@ function renderCurrentTab() {
       root.innerHTML = renderBudgets(ctx);
       break;
     case 'debts':
-      root.innerHTML = renderDebts(ctx);
+      root.innerHTML = ctx.debtsSection === 'noqt' ? renderNoqtTab(ctx) : renderDebts(ctx);
       break;
     case 'subscriptions':
       root.innerHTML = renderSubscriptions(ctx);
@@ -175,11 +191,25 @@ function bindDynamicEvents(root) {
     el.addEventListener('click', () => openTransactionModal(ctx, el.dataset.openTx));
   });
 
+  // Sub-tabs inside Debts screen (Debts vs Noqt)
+  root.querySelectorAll('[data-debts-section]').forEach((el) => {
+    el.addEventListener('click', () => {
+      ctx.debtsSection = el.dataset.debtsSection;
+      renderCurrentTab();
+    });
+  });
+
+  if (ctx.activeTab === 'debts' && ctx.debtsSection === 'noqt') {
+    bindNoqtEvents(root, ctx, renderCurrentTab);
+  }
+
   // Edit / delete transaction & receipt view
   root.querySelectorAll('[data-edit-tx]').forEach((el) => {
     el.addEventListener('click', () => {
       const tx = ctx.state.transactions.find((t) => t.id === el.dataset.editTx);
-      if (tx) openTransactionModal(ctx, tx.type, tx);
+      if (!tx) return;
+      if (tx.isNoqt) openNoqtModal(ctx, tx);
+      else openTransactionModal(ctx, tx.type, tx);
     });
   });
 

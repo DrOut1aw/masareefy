@@ -223,34 +223,63 @@ function renderTxRow(tx, state, currency) {
   const isInc = tx.type === 'income';
   const isTrf = tx.type === 'transfer';
   const isDebt = tx.type === 'debt';
+  const isNoqt = Boolean(tx.isNoqt);
   const debtMeta = isDebt ? DEBT_DIR_META[tx.debtDirection] || DEBT_DIR_META.lend : null;
-  const contact = isDebt ? (state.contacts || []).find((c) => c.id === tx.contactId) : null;
+  const contact =
+    isDebt || isNoqt ? (state.contacts || []).find((c) => c.id === tx.contactId) : null;
   const contactName = contact?.name || tx.personName || 'جهة اتصال';
   const linkedSub = tx.subscriptionId
     ? (state.settings?.subscriptions || []).find((s) => s.id === tx.subscriptionId)
     : null;
 
-  const icon = isDebt ? '🤝' : isTrf ? '⇄' : linkedSub ? linkedSub.icon || '🔄' : cat?.icon || '📦';
-  const bg = isDebt
-    ? 'rgba(245, 158, 11, 0.16)'
-    : isTrf
-      ? 'rgba(56, 189, 248, 0.16)'
-      : `${cat?.color || '#64748b'}26`;
-  const title = isDebt
-    ? `🤝 دين: ${contactName}`
-    : isTrf
-      ? `تحويل: ${w?.name || 'محفظة'} ← ${toW?.name || 'محفظة'}`
-      : cat?.name || 'معاملة';
+  const icon = isNoqt
+    ? '🎁'
+    : isDebt
+      ? '🤝'
+      : isTrf
+        ? '⇄'
+        : linkedSub
+          ? linkedSub.icon || '🔄'
+          : cat?.icon || '📦';
+  const bg = isNoqt
+    ? tx.noqtDirection === 'on_us'
+      ? 'rgba(244, 63, 94, 0.16)'
+      : 'rgba(16, 185, 129, 0.16)'
+    : isDebt
+      ? 'rgba(245, 158, 11, 0.16)'
+      : isTrf
+        ? 'rgba(56, 189, 248, 0.16)'
+        : `${cat?.color || '#64748b'}26`;
+  const title = isNoqt
+    ? contactName
+    : isDebt
+      ? `🤝 دين: ${contactName}`
+      : isTrf
+        ? `تحويل: ${w?.name || 'محفظة'} ← ${toW?.name || 'محفظة'}`
+        : cat?.name || 'معاملة';
   const sign = isDebt ? (debtMeta.walletOut ? '-' : '+') : isInc ? '+' : isTrf ? '' : '-';
-  const amtClass = isDebt
-    ? debtMeta.walletOut
+  const amtClass = isNoqt
+    ? tx.noqtDirection === 'on_us'
       ? 'text-exp'
       : 'text-inc'
-    : isInc
-      ? 'text-inc'
-      : isTrf
-        ? 'text-trf'
-        : 'text-exp';
+    : isDebt
+      ? debtMeta.walletOut
+        ? 'text-exp'
+        : 'text-inc'
+      : isInc
+        ? 'text-inc'
+        : isTrf
+          ? 'text-trf'
+          : 'text-exp';
+
+  const gType = tx.noqtGiftType || 'cash';
+  const amountHtml = isNoqt
+    ? gType === 'in_kind'
+      ? `📦 هدية عينية: ${escapeHtml(tx.noqtGiftDesc || 'هدية')}`
+      : gType === 'both'
+        ? `💵 ${formatMoney(tx.amount, txCurr, hide)} + 📦 ${escapeHtml(tx.noqtGiftDesc || 'هدية')}`
+        : `${sign}${formatMoney(tx.amount, txCurr, hide)}`
+    : `${sign}${formatMoney(tx.amount, txCurr, hide)}`;
 
   return `
     <div class="tx-row">
@@ -258,14 +287,18 @@ function renderTxRow(tx, state, currency) {
         <div class="tx-cat-icon" style="background:${bg}">${escapeHtml(icon)}</div>
         <div class="tx-info">
           <div class="tx-title">
+            ${isNoqt ? `<span class="badge ${tx.noqtDirection === 'on_us' ? 'badge-danger' : 'badge-ok'}" style="margin-left:6px">${tx.noqtDirection === 'on_us' ? '🎁 نقوط علينا' : '🎁 نقوط لنا'}</span>` : ''}
+            ${isNoqt && tx.noqtOccasion ? `<span class="badge badge-info" style="margin-left:6px">${escapeHtml(tx.noqtOccasion)}</span>` : ''}
+            ${isNoqt && tx.noqtReturned ? `<span class="badge badge-ok" style="margin-left:6px">✅ تم الرد</span>` : ''}
             ${isDebt ? `<span class="badge badge-warn" style="margin-left:6px">${escapeHtml(debtMeta.label)}</span>` : ''}
             ${tx.subscriptionId ? `<span class="badge badge-info" style="margin-left:6px">🔄 اشتراك: ${escapeHtml(linkedSub ? linkedSub.name : 'اشتراك')}</span>` : ''}
             ${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}
           </div>
           <div class="tx-meta">
-            <span>${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}</span>
+            ${tx.date ? `<span>${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}</span>` : `<span class="badge badge-warn">بدون تاريخ</span>`}
             ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : ''}
-            ${!isDebt && tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
+            ${!isDebt && !isNoqt && tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
+            ${isNoqt && tx.noqtVia ? `<span>• بواسطة: ${escapeHtml(tx.noqtVia)}</span>` : ''}
             ${tx.excludeFromBalance ? `<span class="badge badge-warn">🚫 لا يؤثر على الرصيد</span>` : ''}
             ${tx.excludeFromStats ? `<span class="badge badge-info">📊 مستبعد من الإحصائيات</span>` : ''}
             ${tx.receiptImage ? `<button class="receipt-pill" data-view-receipt="${escapeHtml(tx.id)}">📎 فاتورة</button>` : ''}
@@ -273,7 +306,7 @@ function renderTxRow(tx, state, currency) {
         </div>
       </div>
       <div class="tx-right">
-        <div class="tx-amount ${amtClass}">${sign}${formatMoney(tx.amount, txCurr, hide)}</div>
+        <div class="tx-amount ${amtClass}">${amountHtml}</div>
         <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-edit-tx="${escapeHtml(tx.id)}" title="تعديل">✏️</button>
         <button class="icon-btn" style="width:30px;height:30px;font-size:13px" data-del-tx="${escapeHtml(tx.id)}" title="حذف">🗑️</button>
       </div>
@@ -577,7 +610,7 @@ export function getFilteredTransactions(ctx) {
       const sub = t.subscriptionId
         ? (state.settings?.subscriptions || []).find((s) => s.id === t.subscriptionId)
         : null;
-      const hay = `${t.note || ''} ${t.personName || ''} ${contact?.name || ''} ${cat?.name || ''} ${sub?.name || ''}`.toLowerCase();
+      const hay = `${t.note || ''} ${t.personName || ''} ${contact?.name || ''} ${contact?.familyName || ''} ${cat?.name || ''} ${sub?.name || ''} ${t.noqtOccasion || ''} ${t.noqtGiftDesc || ''} ${t.noqtVia || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1027,7 +1060,19 @@ export function renderDebts(ctx) {
   const hide = !!state.settings.hideBalances;
   const search = (ctx.debtSearch || '').trim().toLowerCase();
 
-  const contacts = state.contacts || [];
+  // Strictly isolate real debt contacts from Noqt-only family tree members
+  const contactsWithDebts = new Set((state.debts || []).map((d) => d.contactId).filter(Boolean));
+  const contactsWithNoqt = new Set(
+    (state.transactions || []).filter((t) => t.isNoqt && t.contactId).map((t) => t.contactId)
+  );
+  const contacts = (state.contacts || []).filter((c) => {
+    if (contactsWithDebts.has(c.id)) return true;
+    const isNoqtTreeOnly = Boolean(
+      c.familyName || c.parentContactId || c.contactGroup || c.relationDesc || contactsWithNoqt.has(c.id)
+    );
+    return !isNoqtTreeOnly;
+  });
+
   const ledgers = contacts.map((contact) => ({
     contact,
     ledger: computeContactLedger(contact, state)
@@ -1052,6 +1097,11 @@ export function renderDebts(ctx) {
 
   return `
     <div class="stack">
+      <div class="subtab-bar">
+        <button type="button" class="subtab-btn active" data-debts-section="debts">🤝 الديون والسلف</button>
+        <button type="button" class="subtab-btn" data-debts-section="noqt">🎁 النقوط والمجاملات</button>
+      </div>
+
       <div class="grid-2">
         <div class="stat-card">
           <div class="stat-icon inc">🤝</div>

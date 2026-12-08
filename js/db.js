@@ -197,6 +197,10 @@ export async function loadAllState() {
     ]);
 
   transactions.sort((a, b) => {
+    const aHas = Boolean(a.date);
+    const bHas = Boolean(b.date);
+    if (aHas && !bHas) return -1;
+    if (!aHas && bHas) return 1;
     const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
     if (dCmp !== 0) return dCmp;
     const tCmp = String(b.time || '').localeCompare(String(a.time || ''));

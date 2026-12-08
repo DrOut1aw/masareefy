@@ -72,7 +72,8 @@ export function computeMonthStats(state, monthKey = currentMonthKey(), opts = {}
       income += amt;
     } else if (t.type === 'expense') {
       expense += amt;
-      byCategory.set(t.categoryId, (byCategory.get(t.categoryId) || 0) + amt);
+      const catKey = t.categoryId || (t.isNoqt ? '__noqt__' : '__other__');
+      byCategory.set(catKey, (byCategory.get(catKey) || 0) + amt);
     }
   }
 
@@ -81,12 +82,15 @@ export function computeMonthStats(state, monthKey = currentMonthKey(), opts = {}
 
   const categoryBreakdown = Array.from(byCategory.entries())
     .map(([categoryId, total]) => {
-      const cat = state.categories.find((c) => c.id === categoryId) || {
-        id: categoryId,
-        name: 'أخرى',
-        icon: '📦',
-        color: '#94a3b8'
-      };
+      const cat =
+        categoryId === '__noqt__'
+          ? { id: '__noqt__', name: 'نقوط ومجاملات', icon: '🎁', color: '#f59e0b' }
+          : state.categories.find((c) => c.id === categoryId) || {
+              id: categoryId,
+              name: 'أخرى',
+              icon: '📦',
+              color: '#94a3b8'
+            };
       return {
         category: cat,
         total,
@@ -165,11 +169,13 @@ export function computeSmartAnalytics(state, monthKey = currentMonthKey()) {
       tx.type === 'expense' &&
       !tx.excludeFromStats &&
       (!tx.walletId || !hiddenWalletIds.has(tx.walletId)) &&
-      (tx.date || '').startsWith(monthKey)
+      tx.date &&
+      /^\d{4}-\d{2}-\d{2}$/.test(tx.date) &&
+      tx.date.startsWith(monthKey)
     ) {
       const [ty, tm, td] = tx.date.split('-').map(Number);
       const wd = new Date(ty, tm - 1, td).getDay();
-      byWeekday[wd] += Number(tx.amount) || 0;
+      if (wd >= 0 && wd <= 6) byWeekday[wd] += Number(tx.amount) || 0;
     }
   }
   let topDayIndex = -1;

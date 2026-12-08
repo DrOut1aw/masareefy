@@ -20,6 +20,43 @@ function resolveContactName(state, tx) {
   return tx?.personName || '';
 }
 
+function resolveContactLineage(state, tx) {
+  if (!tx?.contactId || !Array.isArray(state?.contacts)) return '';
+  const byId = new Map(state.contacts.map((c) => [c.id, c]));
+  let curr = byId.get(tx.contactId);
+  if (!curr) return '';
+  const chain = [];
+  const visited = new Set();
+  while (curr && !visited.has(curr.id)) {
+    visited.add(curr.id);
+    if (curr.name) chain.push(curr.name);
+    if (curr.parentContactId && byId.has(curr.parentContactId)) {
+      curr = byId.get(curr.parentContactId);
+    } else {
+      if (curr.familyName) chain.push(curr.familyName);
+      break;
+    }
+  }
+  return chain.join(' ← ');
+}
+
+function formatNoqtSummary(t) {
+  if (!t?.isNoqt) return '';
+  const parts = [];
+  const dirLabel = t.noqtDirection === 'on_us' ? 'نقوط علينا' : 'نقوط لنا';
+  parts.push(dirLabel);
+  if (t.noqtOccasion) parts.push(`المناسبة: ${t.noqtOccasion}`);
+  const gType = t.noqtGiftType || 'cash';
+  const gTypeLabel = gType === 'in_kind' ? 'عيني' : gType === 'both' ? 'نقدي + عيني' : 'نقدي';
+  parts.push(`نوع النقوط: ${gTypeLabel}`);
+  if ((gType === 'in_kind' || gType === 'both') && t.noqtGiftDesc) {
+    parts.push(`الهدية: ${t.noqtGiftDesc}`);
+  }
+  if (t.noqtVia) parts.push(`بواسطة: ${t.noqtVia}`);
+  if (t.noqtReturned) parts.push('تم الرد');
+  return parts.join(' | ');
+}
+
 function resolveSubscriptionName(state, tx) {
   if (tx?.subscriptionId && Array.isArray(state?.settings?.subscriptions)) {
     const sub = state.settings.subscriptions.find((s) => s.id === tx.subscriptionId);
@@ -71,31 +108,44 @@ export function exportTransactionsCSV(state, filteredTx = null) {
     const w = state.wallets.find((x) => x.id === t.walletId);
     const toW = state.wallets.find((x) => x.id === t.toWalletId);
     const personName = resolveContactName(state, t);
+    const lineage = t.isNoqt ? resolveContactLineage(state, t) : '';
     const subName = resolveSubscriptionName(state, t);
-    const noteWithSub = subName
+    const noqtInfo = t.isNoqt ? formatNoqtSummary(t) : '';
+    const baseNote = subName
       ? t.note && t.note !== subName
         ? `اشتراك: ${subName} — ${t.note}`
         : `اشتراك: ${subName}`
       : t.note || '';
+    const noteWithMeta = [noqtInfo, baseNote].filter(Boolean).join(' — ');
     const exFlags = [];
     if (t.excludeFromBalance) exFlags.push('لا يؤثر على الرصيد');
     if (t.excludeFromStats) exFlags.push('مستبعد من الإحصائيات');
-    return [
-      t.date || '',
-      t.time || '',
-      typeMap[t.type] || t.type,
-      cat
+    const typeDisplay = t.isNoqt
+      ? t.noqtDirection === 'on_us'
+        ? 'نقوط علينا'
+        : 'نقوط لنا'
+      : typeMap[t.type] || t.type;
+    const catDisplay = t.isNoqt
+      ? t.noqtOccasion
+        ? `نقوط (${t.noqtOccasion})`
+        : 'نقوط ومجاملات'
+      : cat
         ? cat.name
         : t.type === 'transfer'
           ? 'تحويل بين المحافظ'
           : t.type === 'debt'
             ? debtDirMap[t.debtDirection] || 'دين / سلفة'
-            : 'أخرى',
+            : 'أخرى';
+    return [
+      t.date || 'بدون تاريخ',
+      t.time || '',
+      typeDisplay,
+      catDisplay,
       w ? `${w.name} (${w.currency})` : '',
       toW ? `${toW.name} (${toW.currency})` : '',
-      t.amount,
-      personName,
-      noteWithSub,
+      t.isNoqt && t.noqtGiftType === 'in_kind' ? `هدية عينية: ${t.noqtGiftDesc || 'هدية'}` : t.amount,
+      lineage || personName,
+      noteWithMeta,
       exFlags.join(' | ')
     ].map(escapeCSV).join(',');
   });
@@ -124,9 +174,14 @@ export function printMonthlyReport(state, monthKey) {
       const cat = state.categories.find((c) => c.id === t.categoryId);
       const w = state.wallets.find((x) => x.id === t.walletId);
       const personName = resolveContactName(state, t);
+      const lineage = t.isNoqt ? resolveContactLineage(state, t) : '';
       const subName = resolveSubscriptionName(state, t);
-      const typeLabel =
-        t.type === 'income'
+      const noqtInfo = t.isNoqt ? formatNoqtSummary(t) : '';
+      const typeLabel = t.isNoqt
+        ? t.noqtDirection === 'on_us'
+          ? '🎁 نقوط علينا'
+          : '🎁 نقوط لنا'
+        : t.type === 'income'
           ? 'دخل'
           : t.type === 'expense'
             ? 'مصروف'
@@ -140,13 +195,15 @@ export function printMonthlyReport(state, monthKey) {
           : t.type === 'expense' || debtOut
             ? '#e11d48'
             : '#2563eb';
-      const categoryDisplay = cat
-        ? cat.name
-        : t.type === 'debt'
-          ? personName || 'دين / سلفة'
-          : 'تحويل';
+      const categoryDisplay = t.isNoqt
+        ? lineage || personName || t.noqtOccasion || 'نقوط ومجاملات'
+        : cat
+          ? cat.name
+          : t.type === 'debt'
+            ? personName || 'دين / سلفة'
+            : 'تحويل';
       const baseNote =
-        t.type !== 'debt' && personName
+        !t.isNoqt && t.type !== 'debt' && personName
           ? t.note
             ? `${t.note} (${personName})`
             : personName
@@ -160,8 +217,18 @@ export function printMonthlyReport(state, monthKey) {
       if (t.excludeFromBalance) exFlags.push('لا يؤثر على الرصيد');
       if (t.excludeFromStats) exFlags.push('مستبعد من الإحصائيات');
       const noteDisplay =
-        [subNote, exFlags.length ? `[${exFlags.join('، ')}]` : ''].filter(Boolean).join(' ') || '-';
-      const dateTimeDisplay = t.time ? `${t.date || ''} ${t.time}` : t.date || '';
+        [noqtInfo, subNote, exFlags.length ? `[${exFlags.join('، ')}]` : ''].filter(Boolean).join(' — ') || '-';
+      const dateTimeDisplay = t.date
+        ? t.time
+          ? `${t.date} ${t.time}`
+          : t.date
+        : 'بدون تاريخ';
+      const amountDisplay =
+        t.isNoqt && t.noqtGiftType === 'in_kind'
+          ? `هدية عينية: ${t.noqtGiftDesc || 'هدية'}`
+          : t.isNoqt && t.noqtGiftType === 'both'
+            ? `${formatMoney(t.amount, w?.currency || currency)} + هدية: ${t.noqtGiftDesc || 'هدية'}`
+            : formatMoney(t.amount, w?.currency || currency);
 
       return `
         <tr>
@@ -170,7 +237,7 @@ export function printMonthlyReport(state, monthKey) {
           <td>${escapeHtml(categoryDisplay)}</td>
           <td>${escapeHtml(w ? w.name : '-')}</td>
           <td>${escapeHtml(noteDisplay)}</td>
-          <td style="font-weight:700;color:${amtColor}">${escapeHtml(formatMoney(t.amount, w?.currency || currency))}</td>
+          <td style="font-weight:700;color:${amtColor}">${escapeHtml(amountDisplay)}</td>
         </tr>`;
     })
     .join('');
