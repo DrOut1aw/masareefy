@@ -1084,8 +1084,17 @@ export function renderDebts(ctx) {
     ledger: computeContactLedger(contact, state)
   }));
 
-  const totalOwedToMe = ledgers.reduce((sum, x) => sum + (x.ledger.net > 0 ? x.ledger.net : 0), 0);
-  const totalIOwe = ledgers.reduce((sum, x) => sum + (x.ledger.net < 0 ? Math.abs(x.ledger.net) : 0), 0);
+  const includedLedgers = ledgers.filter((x) => !x.contact.excludeFromDebtTotals);
+  const excludedCount = ledgers.length - includedLedgers.length;
+  const excludedOwedCount = ledgers.filter(
+    (x) => x.contact.excludeFromDebtTotals && x.ledger.net > 0
+  ).length;
+  const excludedIOweCount = ledgers.filter(
+    (x) => x.contact.excludeFromDebtTotals && x.ledger.net < 0
+  ).length;
+
+  const totalOwedToMe = includedLedgers.reduce((sum, x) => sum + (x.ledger.net > 0 ? x.ledger.net : 0), 0);
+  const totalIOwe = includedLedgers.reduce((sum, x) => sum + (x.ledger.net < 0 ? Math.abs(x.ledger.net) : 0), 0);
 
   const filtered = ledgers.filter(({ contact, ledger }) => {
     if (search) {
@@ -1095,6 +1104,7 @@ export function renderDebts(ctx) {
     if (debtTab === 'owed_to_me') return ledger.net > 0;
     if (debtTab === 'i_owe') return ledger.net < 0;
     if (debtTab === 'settled') return ledger.net === 0;
+    if (debtTab === 'excluded') return Boolean(contact.excludeFromDebtTotals);
     return true;
   });
 
@@ -1115,6 +1125,7 @@ export function renderDebts(ctx) {
           <div>
             <div class="stat-label">صافي ما لك عند الآخرين</div>
             <div class="stat-value text-inc">${formatMoney(totalOwedToMe, currency, hide)}</div>
+            ${excludedOwedCount > 0 ? `<small class="muted">🙈 مستبعد ${excludedOwedCount} من الصافي</small>` : ''}
           </div>
         </div>
         <div class="stat-card">
@@ -1122,6 +1133,7 @@ export function renderDebts(ctx) {
           <div>
             <div class="stat-label">صافي ما عليك للآخرين</div>
             <div class="stat-value text-exp">${formatMoney(totalIOwe, currency, hide)}</div>
+            ${excludedIOweCount > 0 ? `<small class="muted">🙈 مستبعد ${excludedIOweCount} من الصافي</small>` : ''}
           </div>
         </div>
       </div>
@@ -1148,6 +1160,7 @@ export function renderDebts(ctx) {
           <button class="tab-pill ${debtTab === 'owed_to_me' ? 'active' : ''}" data-debt-tab="owed_to_me">لك عندهم (${ledgers.filter((x) => x.ledger.net > 0).length})</button>
           <button class="tab-pill ${debtTab === 'i_owe' ? 'active' : ''}" data-debt-tab="i_owe">عليك لهم (${ledgers.filter((x) => x.ledger.net < 0).length})</button>
           <button class="tab-pill ${debtTab === 'settled' ? 'active' : ''}" data-debt-tab="settled">الحساب خالص (${ledgers.filter((x) => x.ledger.net === 0).length})</button>
+          ${excludedCount > 0 ? `<button class="tab-pill ${debtTab === 'excluded' ? 'active' : ''}" data-debt-tab="excluded">🙈 مستبعدة (${excludedCount})</button>` : ''}
         </div>
 
         ${
@@ -1165,15 +1178,18 @@ export function renderDebts(ctx) {
 
                     return `
                       <div class="card ledger-card" data-open-contact="${escapeHtml(contact.id)}">
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px">
-                          <div>
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                          <div style="min-width:0;flex:1">
                             <div style="font-weight:800;font-size:16px">👤 ${escapeHtml(contact.name)}</div>
                             <div class="muted" style="font-size:12px">
                               ${contact.phone ? `📞 ${escapeHtml(contact.phone)}` : 'بدون رقم هاتف'}
                               ${contact.note ? ` • ${escapeHtml(contact.note)}` : ''}
                             </div>
                           </div>
-                          ${ledger.overdueCount > 0 ? `<span class="badge badge-danger">متأخر (${ledger.overdueCount})</span>` : ''}
+                          <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+                            ${contact.excludeFromDebtTotals ? `<span class="badge badge-warn">🙈 مستبعد من الصافي</span>` : ''}
+                            ${ledger.overdueCount > 0 ? `<span class="badge badge-danger">متأخر (${ledger.overdueCount})</span>` : ''}
+                          </div>
                         </div>
 
                         <div class="ledger-totals">
@@ -1189,7 +1205,8 @@ export function renderDebts(ctx) {
 
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
                           ${netStatusHtml}
-                          <div style="display:flex;gap:6px">
+                          <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button type="button" class="btn ${contact.excludeFromDebtTotals ? 'btn-primary' : 'btn-outline'} btn-sm" data-toggle-contact-debt-total="${escapeHtml(contact.id)}" title="${contact.excludeFromDebtTotals ? 'إظهار رصيده في صافي الديون' : 'إخفاء رصيده من صافي الديون'}">${contact.excludeFromDebtTotals ? '👁️ ضمّ للصافي' : '🙈 إخفاء من الصافي'}</button>
                             <button type="button" class="btn btn-soft btn-sm" data-open-contact-btn="${escapeHtml(contact.id)}">📄 كشف الحساب</button>
                             <button type="button" class="btn btn-whatsapp btn-sm" data-wa-contact="${escapeHtml(contact.id)}" title="مشاركة كشف الحساب عبر واتساب">📲 واتساب</button>
                           </div>
@@ -2388,6 +2405,7 @@ export function openContactModal(ctx, editContact = null, onSaved = null) {
     body.querySelector('#contact-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const item = {
+        ...(editContact || {}),
         id: editContact ? editContact.id : uid('cnt'),
         name: body.querySelector('#cnt-name').value.trim(),
         phone: body.querySelector('#cnt-phone').value.trim(),

@@ -377,8 +377,25 @@ function bindDynamicEvents(root) {
   });
   root.querySelectorAll('[data-open-contact]').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-wa-contact]')) return;
+      if (e.target.closest('[data-wa-contact], [data-toggle-contact-debt-total]')) return;
       openContactStatementModal(ctx, el.dataset.openContact);
+    });
+  });
+  root.querySelectorAll('[data-toggle-contact-debt-total]').forEach((el) => {
+    el.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const contact = (ctx.state.contacts || []).find(
+        (c) => c.id === el.dataset.toggleContactDebtTotal
+      );
+      if (!contact) return;
+      contact.excludeFromDebtTotals = !contact.excludeFromDebtTotals;
+      await db.put('contacts', contact);
+      showToast(
+        contact.excludeFromDebtTotals
+          ? `تم إخفاء «${contact.name}» من صافي الديون 🙈`
+          : `تم ضمّ «${contact.name}» إلى صافي الديون 👁️`
+      );
+      await refresh();
     });
   });
   root.querySelectorAll('[data-open-contact-btn]').forEach((el) => {
