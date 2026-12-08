@@ -83,6 +83,7 @@ export const DEFAULT_SETTINGS = {
   accentColor: 'emerald',
   fontFamily: 'Cairo',
   defaultCurrency: 'EGP',
+  defaultWalletId: '',
   userName: 'أهلاً بك',
   hideBalances: false,
   pinEnabled: false,
@@ -134,6 +135,22 @@ export function todayISO() {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function currentTimeHHMM() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function getDefaultWalletId(state) {
+  const wallets = state?.wallets || [];
+  const preferred = state?.settings?.defaultWalletId;
+  if (preferred && wallets.some((w) => w.id === preferred)) {
+    return preferred;
+  }
+  return wallets[0]?.id || '';
 }
 
 export function currentMonthKey() {

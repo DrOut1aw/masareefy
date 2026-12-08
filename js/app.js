@@ -28,7 +28,9 @@ import {
   closeModal,
   computeContactLedger,
   downloadJSONBackup,
+  downloadReceiptImage,
   exportTransactionsCSV,
+  getFilteredTransactions,
   handleSettingsRestore,
   openBalanceCardModal,
   openBudgetModal,
@@ -88,8 +90,10 @@ const ctx = {
   filters: {
     search: '',
     type: 'all',
-    walletId: 'all',
+    walletIds: [],
     categoryId: 'all',
+    dateFrom: '',
+    dateTo: '',
     monthOnly: false
   },
   refresh: null
@@ -195,7 +199,7 @@ function bindDynamicEvents(root) {
   root.querySelectorAll('[data-view-receipt]').forEach((el) => {
     el.addEventListener('click', () => {
       const tx = ctx.state.transactions.find((t) => t.id === el.dataset.viewReceipt);
-      if (tx?.receiptImage) openLightbox(tx.receiptImage);
+      if (tx?.receiptImage) openLightbox(tx.receiptImage, tx.date || '');
     });
   });
 
@@ -214,12 +218,53 @@ function bindDynamicEvents(root) {
   }
   const fType = root.querySelector('#tx-filter-type');
   if (fType) fType.addEventListener('change', (e) => { ctx.filters.type = e.target.value; renderCurrentTab(); });
-  const fWallet = root.querySelector('#tx-filter-wallet');
-  if (fWallet) fWallet.addEventListener('change', (e) => { ctx.filters.walletId = e.target.value; renderCurrentTab(); });
   const fCat = root.querySelector('#tx-filter-cat');
   if (fCat) fCat.addEventListener('change', (e) => { ctx.filters.categoryId = e.target.value; renderCurrentTab(); });
   const fMonth = root.querySelector('#tx-filter-month');
   if (fMonth) fMonth.addEventListener('change', (e) => { ctx.filters.monthOnly = e.target.checked; renderCurrentTab(); });
+
+  // Multi-select wallet filter chips
+  root.querySelectorAll('[data-filter-wallet-chip]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.filterWalletChip;
+      const list = Array.isArray(ctx.filters.walletIds) ? [...ctx.filters.walletIds] : [];
+      const idx = list.indexOf(id);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(id);
+      ctx.filters.walletIds = list;
+      renderCurrentTab();
+    });
+  });
+  root.querySelectorAll('[data-filter-wallet-clear]').forEach((el) => {
+    el.addEventListener('click', () => {
+      ctx.filters.walletIds = [];
+      renderCurrentTab();
+    });
+  });
+
+  // Date range filter (From / To)
+  const fDateFrom = root.querySelector('#tx-date-from');
+  if (fDateFrom) {
+    fDateFrom.addEventListener('change', (e) => {
+      ctx.filters.dateFrom = e.target.value || '';
+      renderCurrentTab();
+    });
+  }
+  const fDateTo = root.querySelector('#tx-date-to');
+  if (fDateTo) {
+    fDateTo.addEventListener('change', (e) => {
+      ctx.filters.dateTo = e.target.value || '';
+      renderCurrentTab();
+    });
+  }
+  const clearDatesBtn = root.querySelector('#tx-clear-dates');
+  if (clearDatesBtn) {
+    clearDatesBtn.addEventListener('click', () => {
+      ctx.filters.dateFrom = '';
+      ctx.filters.dateTo = '';
+      renderCurrentTab();
+    });
+  }
 
   // Wallets
   root.querySelectorAll('[data-toggle-wallet-total]').forEach((el) => {
@@ -408,6 +453,15 @@ function bindDynamicEvents(root) {
       await refresh();
     });
   }
+  const defWalletSel = root.querySelector('#setting-default-wallet');
+  if (defWalletSel) {
+    defWalletSel.addEventListener('change', async (e) => {
+      ctx.state.settings.defaultWalletId = e.target.value;
+      await db.put('settings', ctx.state.settings);
+      showToast('تم تحديث المحفظة الافتراضية 👛');
+      await refresh();
+    });
+  }
   const restoreInput = root.querySelector('#restore-json-input');
   if (restoreInput) {
     restoreInput.addEventListener('change', async (e) => {
@@ -483,6 +537,32 @@ function bindDynamicEvents(root) {
     });
   });
 
+  // Reorder categories (Up / Down) synced via `order` field on existing `categories` store
+  const moveCategory = async (catId, delta) => {
+    const target = ctx.state.categories.find((c) => c.id === catId);
+    if (!target) return;
+    const isIncome = target.type === 'income';
+    const sameType = ctx.state.categories.filter((c) => (c.type === 'income') === isIncome);
+    const idx = sameType.findIndex((c) => c.id === catId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= sameType.length) return;
+
+    const reordered = [...sameType];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(nextIdx, 0, moved);
+
+    const updated = reordered.map((c, i) => ({ ...c, order: i }));
+    await db.putMany('categories', updated);
+    await refresh();
+  };
+
+  root.querySelectorAll('[data-move-cat-up]').forEach((el) => {
+    el.addEventListener('click', () => moveCategory(el.dataset.moveCatUp, -1));
+  });
+  root.querySelectorAll('[data-move-cat-down]').forEach((el) => {
+    el.addEventListener('click', () => moveCategory(el.dataset.moveCatDown, 1));
+  });
+
   root.querySelectorAll('[data-edit-cat]').forEach((el) => {
     el.addEventListener('click', () => {
       const cat = ctx.state.categories.find((c) => c.id === el.dataset.editCat);
@@ -526,8 +606,10 @@ function bindDynamicEvents(root) {
         showToast('تم إلغاء قفل التطبيق');
         await refresh();
       } else if (act === 'export-csv') {
-        exportTransactionsCSV(ctx.state);
-        showToast('تم تصدير ملف Excel بنجاح');
+        const listToExport =
+          ctx.activeTab === 'transactions' ? getFilteredTransactions(ctx) : ctx.state.transactions;
+        exportTransactionsCSV(ctx.state, listToExport);
+        showToast(`تم تصدير ${listToExport.length} معاملة إلى Excel بنجاح`);
       } else if (act === 'print-report') {
         printMonthlyReport(ctx.state, ctx.selectedMonth);
       } else if (act === 'backup-json') {
@@ -691,6 +773,20 @@ function bindShellEvents() {
   document.getElementById('lightbox-close').addEventListener('click', () => {
     document.getElementById('lightbox').classList.add('hidden');
   });
+  const lbDownloadBtn = document.getElementById('lightbox-download');
+  if (lbDownloadBtn) {
+    lbDownloadBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const lb = document.getElementById('lightbox');
+      const img = document.getElementById('lightbox-img');
+      try {
+        downloadReceiptImage(img.src, lb.dataset.receiptDate || '');
+        showToast('جاري تحميل صورة الفاتورة ⬇️');
+      } catch (err) {
+        showToast(err.message || 'تعذر تحميل الصورة');
+      }
+    });
+  }
   document.getElementById('lightbox').addEventListener('click', (e) => {
     if (e.target.id === 'lightbox') document.getElementById('lightbox').classList.add('hidden');
   });

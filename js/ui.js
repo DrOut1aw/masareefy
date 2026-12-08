@@ -3,8 +3,10 @@ import {
   CURRENCIES,
   FONT_OPTIONS,
   WALLET_TYPES,
+  currentTimeHHMM,
   formatMoney,
   getCurrencySymbol,
+  getDefaultWalletId,
   todayISO,
   uid
 } from './defaults.js';
@@ -19,6 +21,7 @@ import {
 } from './db.js';
 import {
   computeBudgetStatuses,
+  computeMonthStats,
   computeSmartAnalytics,
   computeWalletBalances,
   getMonthLabel,
@@ -28,6 +31,7 @@ import {
 import {
   compressReceiptImage,
   downloadJSONBackup,
+  downloadReceiptImage,
   exportTransactionsCSV,
   printMonthlyReport
 } from './export.js';
@@ -77,9 +81,12 @@ export function closeModal() {
   document.getElementById('modal-body').innerHTML = '';
 }
 
-export function openLightbox(src) {
-  document.getElementById('lightbox-img').src = src;
-  document.getElementById('lightbox').classList.remove('hidden');
+export function openLightbox(src, dateStr = '') {
+  const lb = document.getElementById('lightbox');
+  const img = document.getElementById('lightbox-img');
+  img.src = src;
+  lb.dataset.receiptDate = dateStr || '';
+  lb.classList.remove('hidden');
 }
 
 export function applyVisualSettings(settings) {
@@ -135,7 +142,13 @@ export function advanceSubscriptionDate(isoDate, cycle = 'monthly') {
 export function computeSubscriptionStatus(sub, state) {
   const linkedTxs = (state.transactions || [])
     .filter((t) => t.subscriptionId === sub.id)
-    .sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+    .sort((a, b) => {
+      const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dCmp !== 0) return dCmp;
+      const tCmp = String(b.time || '').localeCompare(String(a.time || ''));
+      if (tCmp !== 0) return tCmp;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
   const lastPaidDate = linkedTxs[0]?.date || '';
   const totalPaid = linkedTxs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
@@ -250,9 +263,11 @@ function renderTxRow(tx, state, currency) {
             ${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}
           </div>
           <div class="tx-meta">
-            <span>${escapeHtml(tx.date)}</span>
+            <span>${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}</span>
             ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : ''}
             ${!isDebt && tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
+            ${tx.excludeFromBalance ? `<span class="badge badge-warn">🚫 لا يؤثر على الرصيد</span>` : ''}
+            ${tx.excludeFromStats ? `<span class="badge badge-info">📊 مستبعد من الإحصائيات</span>` : ''}
             ${tx.receiptImage ? `<button class="receipt-pill" data-view-receipt="${escapeHtml(tx.id)}">📎 فاتورة</button>` : ''}
           </div>
         </div>
@@ -323,9 +338,12 @@ export function renderDashboard(ctx) {
                 .map(([c, v]) => `<span class="badge badge-info">${formatMoney(v, c, hide)}</span>`)
                 .join(' ');
               const walletNames = selectedWallets.map((w) => w.name).join('، ');
+              const cardStats = computeMonthStats(state, selectedMonth, {
+                walletIds: card.walletIds || []
+              });
               return `
                 <div class="card custom-balance-card">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
                     <div style="font-weight:800;font-size:15px;display:flex;align-items:center;gap:6px;min-width:0">
                       <span>${escapeHtml(card.icon || '📊')}</span>
                       <span style="overflow-wrap:anywhere">${escapeHtml(card.title)}</span>
@@ -335,6 +353,25 @@ export function renderDashboard(ctx) {
                   <div class="stat-value" style="margin:4px 0 6px">${formatMoney(cardPrimary, cardPrimaryCurr, hide)}</div>
                   ${extraCurrs ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${extraCurrs}</div>` : ''}
                   <div class="muted" style="font-size:12px;overflow-wrap:anywhere">${selectedWallets.length ? escapeHtml(walletNames) : 'لم يتم اختيار محافظ'}</div>
+                  ${card.note ? `<div class="muted" style="font-size:12px;margin-top:4px;overflow-wrap:anywhere">📝 ${escapeHtml(card.note)}</div>` : ''}
+                  <div class="custom-card-stats">
+                    <div>
+                      <small class="muted">دخل الشهر</small>
+                      <strong class="text-inc">${formatMoney(cardStats.income, cardPrimaryCurr, hide)}</strong>
+                    </div>
+                    <div>
+                      <small class="muted">مصاريف الشهر</small>
+                      <strong class="text-exp">${formatMoney(cardStats.expense, cardPrimaryCurr, hide)}</strong>
+                    </div>
+                    <div>
+                      <small class="muted">الصافي</small>
+                      <strong>${formatMoney(cardStats.net, cardPrimaryCurr, hide)}</strong>
+                    </div>
+                    <div>
+                      <small class="muted">الادخار</small>
+                      <strong>${cardStats.savingsRate}%</strong>
+                    </div>
+                  </div>
                 </div>`;
             })
             .join('')}
@@ -511,23 +548,48 @@ export function renderDashboard(ctx) {
   `;
 }
 
-export function renderTransactions(ctx) {
+export function getFilteredTransactions(ctx) {
   const { state, filters } = ctx;
-  const currency = state.settings.defaultCurrency || 'EGP';
+  const walletIds = Array.isArray(filters.walletIds) ? filters.walletIds : [];
+  const hasDateRange = Boolean(filters.dateFrom || filters.dateTo);
 
-  const filtered = state.transactions.filter((t) => {
+  return state.transactions.filter((t) => {
     if (filters.type !== 'all' && t.type !== filters.type) return false;
-    if (filters.walletId !== 'all' && t.walletId !== filters.walletId && t.toWalletId !== filters.walletId) return false;
+    if (walletIds.length > 0) {
+      const matchFrom = walletIds.includes(t.walletId);
+      const matchTo = t.toWalletId && walletIds.includes(t.toWalletId);
+      if (!matchFrom && !matchTo) return false;
+    }
     if (filters.categoryId !== 'all' && t.categoryId !== filters.categoryId) return false;
-    if (filters.monthOnly && !(t.date || '').startsWith(ctx.selectedMonth)) return false;
+
+    if (hasDateRange) {
+      const d = t.date || '';
+      if (filters.dateFrom && d < filters.dateFrom) return false;
+      if (filters.dateTo && d > filters.dateTo) return false;
+    } else if (filters.monthOnly && !(t.date || '').startsWith(ctx.selectedMonth)) {
+      return false;
+    }
+
     if (filters.search) {
       const q = filters.search.toLowerCase();
       const cat = state.categories.find((c) => c.id === t.categoryId);
-      const hay = `${t.note || ''} ${t.personName || ''} ${cat?.name || ''}`.toLowerCase();
+      const contact = t.contactId ? (state.contacts || []).find((c) => c.id === t.contactId) : null;
+      const sub = t.subscriptionId
+        ? (state.settings?.subscriptions || []).find((s) => s.id === t.subscriptionId)
+        : null;
+      const hay = `${t.note || ''} ${t.personName || ''} ${contact?.name || ''} ${cat?.name || ''} ${sub?.name || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+}
+
+export function renderTransactions(ctx) {
+  const { state, filters } = ctx;
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const selectedWalletIds = Array.isArray(filters.walletIds) ? filters.walletIds : [];
+  const hasDateRange = Boolean(filters.dateFrom || filters.dateTo);
+  const filtered = getFilteredTransactions(ctx);
 
   // Group by date
   const groups = new Map();
@@ -539,7 +601,7 @@ export function renderTransactions(ctx) {
 
   let listHtml = '';
   for (const [dateKey, items] of groups.entries()) {
-    listHtml += `<div class="tx-group-date">📅 ${dateKey}</div><div class="tx-list">${items
+    listHtml += `<div class="tx-group-date">📅 ${escapeHtml(dateKey)}</div><div class="tx-list">${items
       .map((t) => renderTxRow(t, state, currency))
       .join('')}</div>`;
   }
@@ -564,22 +626,43 @@ export function renderTransactions(ctx) {
             <option value="transfer" ${filters.type === 'transfer' ? 'selected' : ''}>تحويلات</option>
             <option value="debt" ${filters.type === 'debt' ? 'selected' : ''}>ديون وسلف</option>
           </select>
-          <select id="tx-filter-wallet" class="select" style="flex:1;min-width:140px">
-            <option value="all">كل المحافظ</option>
-            ${state.wallets
-              .map((w) => `<option value="${w.id}" ${filters.walletId === w.id ? 'selected' : ''}>${w.icon} ${escapeHtml(w.name)}</option>`)
-              .join('')}
-          </select>
           <select id="tx-filter-cat" class="select" style="flex:1;min-width:140px">
             <option value="all">كل التصنيفات</option>
             ${state.categories
-              .map((c) => `<option value="${c.id}" ${filters.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
+              .map((c) => `<option value="${escapeHtml(c.id)}" ${filters.categoryId === c.id ? 'selected' : ''}>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</option>`)
               .join('')}
           </select>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input type="checkbox" id="tx-filter-month" ${filters.monthOnly ? 'checked' : ''} />
-            <span>الشهر المحدد فقط</span>
+        </div>
+
+        <div class="wallet-filter-bar">
+          <span class="muted" style="font-size:12px;font-weight:700">المحافظ:</span>
+          <button type="button" class="tab-pill ${selectedWalletIds.length === 0 ? 'active' : ''}" data-filter-wallet-clear>الكل</button>
+          ${state.wallets
+            .map((w) => {
+              const isSel = selectedWalletIds.includes(w.id);
+              return `<button type="button" class="tab-pill ${isSel ? 'active' : ''}" data-filter-wallet-chip="${escapeHtml(w.id)}">${isSel ? '✓ ' : ''}${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)}</button>`;
+            })
+            .join('')}
+          ${selectedWalletIds.length > 0 ? `<button type="button" class="btn btn-outline btn-sm" style="padding:4px 10px;font-size:12px" data-filter-wallet-clear>مسح (${selectedWalletIds.length})</button>` : ''}
+        </div>
+
+        <div class="date-filter-bar">
+          <label class="date-filter-field">
+            <span class="muted">من تاريخ:</span>
+            <input type="date" id="tx-date-from" class="input" value="${escapeHtml(filters.dateFrom || '')}" />
           </label>
+          <label class="date-filter-field">
+            <span class="muted">إلى تاريخ:</span>
+            <input type="date" id="tx-date-to" class="input" value="${escapeHtml(filters.dateTo || '')}" />
+          </label>
+          ${
+            hasDateRange
+              ? `<button type="button" class="btn btn-outline btn-sm" id="tx-clear-dates">✕ مسح المدة</button>`
+              : `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                  <input type="checkbox" id="tx-filter-month" ${filters.monthOnly ? 'checked' : ''} />
+                  <span>الشهر المحدد فقط</span>
+                </label>`
+          }
         </div>
 
         ${listHtml || `<div class="empty-state">لا توجد معاملات مطابقة للبحث.</div>`}
@@ -765,11 +848,16 @@ export function computeContactLedger(contact, state) {
     const total = Number(d.totalAmount) || 0;
     const paid = Number(d.paidAmount) || 0;
     const rem = Math.max(0, total - paid);
+    const linkedTx = d.linkedTxId
+      ? (state.transactions || []).find((t) => t.id === d.linkedTxId)
+      : null;
+    const entryTime = d.startTime || linkedTx?.time || '';
 
     if (d.debtDirection === 'repay_in') {
       owedToMeNet -= total;
       entries.push({
         date: d.startDate || today,
+        time: entryTime,
         kind: 'received_payment',
         label: 'سداد مستلم منه',
         amount: total,
@@ -786,6 +874,7 @@ export function computeContactLedger(contact, state) {
       iOweNet -= total;
       entries.push({
         date: d.startDate || today,
+        time: entryTime,
         kind: 'paid_payment',
         label: 'سداد مدفوع له',
         amount: total,
@@ -812,6 +901,7 @@ export function computeContactLedger(contact, state) {
 
     entries.push({
       date: d.startDate || today,
+      time: entryTime,
       kind: d.type === 'owed_to_me' ? 'gave' : 'took',
       label: d.type === 'owed_to_me' ? 'أعطيته (لي)' : 'أخذت منه (عليّ)',
       amount: total,
@@ -831,6 +921,7 @@ export function computeContactLedger(contact, state) {
       paymentsSum += pAmt;
       entries.push({
         date: p.date || d.startDate || today,
+        time: p.time || '',
         kind: d.type === 'owed_to_me' ? 'received_payment' : 'paid_payment',
         label: d.type === 'owed_to_me' ? 'سداد مستلم منه' : 'سداد مدفوع له',
         amount: pAmt,
@@ -843,6 +934,7 @@ export function computeContactLedger(contact, state) {
     if (paid > paymentsSum + 0.001) {
       entries.push({
         date: d.startDate || today,
+        time: '',
         kind: d.type === 'owed_to_me' ? 'received_payment' : 'paid_payment',
         label: d.type === 'owed_to_me' ? 'سداد مسبق منه' : 'سداد مسبق له',
         amount: paid - paymentsSum,
@@ -853,7 +945,11 @@ export function computeContactLedger(contact, state) {
     }
   }
 
-  entries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  entries.sort((a, b) => {
+    const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    return String(b.time || '').localeCompare(String(a.time || ''));
+  });
   const net = owedToMeNet - iOweNet;
   const owedToMeRemaining = Math.max(0, owedToMeNet);
   const iOweRemaining = Math.max(0, iOweNet);
@@ -1429,6 +1525,18 @@ export function renderSettings(ctx) {
               ${CURRENCIES.map((c) => `<option value="${c.code}" ${s.defaultCurrency === c.code ? 'selected' : ''}>${c.name} (${c.symbol})</option>`).join('')}
             </select>
           </div>
+
+          <div class="form-group">
+            <label class="form-label">المحفظة الافتراضية</label>
+            <select id="setting-default-wallet" class="select">
+              ${state.wallets
+                .map((w) => {
+                  const defId = getDefaultWalletId(state);
+                  return `<option value="${escapeHtml(w.id)}" ${defId === w.id ? 'selected' : ''}>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)} (${escapeHtml(w.currency)})</option>`;
+                })
+                .join('')}
+            </select>
+          </div>
         </div>
 
         <div class="card">
@@ -1471,20 +1579,36 @@ export function renderSettings(ctx) {
         <div class="card-header">
           <div>
             <h3 class="card-title">📊 بطاقات المحافظ المخصصة بالرئيسية (${(s.customBalanceCards || []).length})</h3>
-            <small class="muted">أنشئ بطاقات مخصصة تعرض مجموع رصيد محافظ معينة فقط على الشاشة الرئيسية</small>
+            <small class="muted">أنشئ بطاقات مخصصة تعرض مجموع رصيد محافظ معينة وإحصائياتها على الشاشة الرئيسية</small>
           </div>
           <button class="btn btn-primary btn-sm" data-action="add-balance-card">+ بطاقة مخصصة</button>
         </div>
-        ${
-          (s.customBalanceCards || []).length === 0
-            ? `<div class="empty-state" style="padding:18px">لم تنشئ بطاقات مخصصة بعد. يمكنك مثلاً إنشاء بطاقة «السيولة الفورية» أو «مدخرات البنك».</div>`
-            : `<div class="grid-2">
-                ${(s.customBalanceCards || [])
+        ${(() => {
+          const cardsList = s.customBalanceCards || [];
+          if (cardsList.length === 0) {
+            return `<div class="empty-state" style="padding:18px">لم تنشئ بطاقات مخصصة بعد. يمكنك مثلاً إنشاء بطاقة «السيولة الفورية» أو «مدخرات البنك».</div>`;
+          }
+          const walletBalances = computeWalletBalances(state);
+          const defCurr = s.defaultCurrency || 'EGP';
+          const hideBal = !!s.hideBalances;
+          return `<div class="grid-2">
+                ${cardsList
                   .map((card) => {
-                    const selectedNames = state.wallets
-                      .filter((w) => (card.walletIds || []).includes(w.id))
-                      .map((w) => w.name)
-                      .join('، ');
+                    const selectedWallets = state.wallets.filter((w) => (card.walletIds || []).includes(w.id));
+                    const selectedNames = selectedWallets.map((w) => w.name).join('، ');
+                    const cardByCurr = new Map();
+                    for (const w of selectedWallets) {
+                      const b = walletBalances.get(w.id) || 0;
+                      cardByCurr.set(w.currency, (cardByCurr.get(w.currency) || 0) + b);
+                    }
+                    const primaryCurr = cardByCurr.has(defCurr)
+                      ? defCurr
+                      : selectedWallets[0]?.currency || defCurr;
+                    const primarySum = cardByCurr.get(primaryCurr) || 0;
+                    const extraCurrs = Array.from(cardByCurr.entries())
+                      .filter(([c]) => c !== primaryCurr)
+                      .map(([c, v]) => `<span class="badge badge-info">${formatMoney(v, c, hideBal)}</span>`)
+                      .join(' ');
                     const isEnabled = card.enabled !== false;
                     return `
                       <div class="card" style="background:var(--bg-elev);box-shadow:none;padding:14px">
@@ -1492,9 +1616,14 @@ export function renderSettings(ctx) {
                           <div style="font-weight:800;font-size:15px">${escapeHtml(card.icon || '📊')} ${escapeHtml(card.title)}</div>
                           <span class="badge ${isEnabled ? 'badge-ok' : 'badge-warn'}">${isEnabled ? 'ظاهرة' : 'مخفية'}</span>
                         </div>
-                        <div class="muted" style="font-size:12px;margin-bottom:10px;overflow-wrap:anywhere">
+                        <div style="font-weight:800;font-size:17px;color:var(--accent);margin-bottom:4px">
+                          ${formatMoney(primarySum, primaryCurr, hideBal)}
+                        </div>
+                        ${extraCurrs ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${extraCurrs}</div>` : ''}
+                        <div class="muted" style="font-size:12px;margin-bottom:4px;overflow-wrap:anywhere">
                           المحافظ: ${selectedNames ? escapeHtml(selectedNames) : 'لا توجد محافظ مختارة'}
                         </div>
+                        ${card.note ? `<div class="muted" style="font-size:12px;margin-bottom:10px;overflow-wrap:anywhere">📝 ${escapeHtml(card.note)}</div>` : `<div style="margin-bottom:10px"></div>`}
                         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
                           <button type="button" class="btn btn-outline btn-sm" data-toggle-bcard="${escapeHtml(card.id)}">${isEnabled ? '🙈 إخفاء' : '👁️ إظهار'}</button>
                           <button type="button" class="btn btn-soft btn-sm" data-edit-bcard="${escapeHtml(card.id)}">✏️ تعديل</button>
@@ -1503,8 +1632,8 @@ export function renderSettings(ctx) {
                       </div>`;
                   })
                   .join('')}
-              </div>`
-        }
+              </div>`;
+        })()}
       </div>
 
       ${(() => {
@@ -1515,7 +1644,10 @@ export function renderSettings(ctx) {
         return `
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">🏷️ التصنيفات (${state.categories.length})</h3>
+          <div>
+            <h3 class="card-title">🏷️ التصنيفات (${state.categories.length})</h3>
+            <small class="muted">استخدم أزرار ⬆️ / ⬇️ لترتيب التصنيفات كما تريد في كامل التطبيق</small>
+          </div>
           <button class="btn btn-primary btn-sm" data-action="add-category">+ تصنيف مخصص</button>
         </div>
 
@@ -1524,17 +1656,22 @@ export function renderSettings(ctx) {
           <button type="button" class="tab-pill ${activeCatTab === 'income' ? 'active' : ''}" data-cat-tab="income">💰 تصنيفات الدخل (${incomeCats.length})</button>
         </div>
 
-        <div class="cat-chip-grid">
+        <div class="cat-order-list">
           ${shownCats
             .map(
-              (c) => `
-              <span class="badge cat-chip" style="background:${c.color}22;color:var(--text);border:1px solid ${c.color}55">
-                <span>${escapeHtml(c.icon)} ${escapeHtml(c.name)}</span>
-                <span style="display:inline-flex;align-items:center;gap:2px">
-                  <button type="button" style="border:none;background:none;cursor:pointer;color:var(--text-muted);padding:0 3px;font-size:12px" data-edit-cat="${escapeHtml(c.id)}" title="تعديل التصنيف">✏️</button>
-                  <button type="button" style="border:none;background:none;cursor:pointer;color:var(--danger);padding:0 2px" data-del-cat="${escapeHtml(c.id)}" title="حذف التصنيف">✕</button>
-                </span>
-              </span>`
+              (c, idx) => `
+              <div class="cat-order-row" style="border-right:4px solid ${escapeHtml(c.color || '#6366f1')}">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+                  <span style="font-size:18px">${escapeHtml(c.icon)}</span>
+                  <span style="font-weight:700;font-size:14px;overflow-wrap:anywhere">${escapeHtml(c.name)}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+                  <button type="button" class="icon-btn cat-act-btn" data-move-cat-up="${escapeHtml(c.id)}" ${idx === 0 ? 'disabled' : ''} title="نقل لأعلى">⬆️</button>
+                  <button type="button" class="icon-btn cat-act-btn" data-move-cat-down="${escapeHtml(c.id)}" ${idx === shownCats.length - 1 ? 'disabled' : ''} title="نقل لأسفل">⬇️</button>
+                  <button type="button" class="icon-btn cat-act-btn" data-edit-cat="${escapeHtml(c.id)}" title="تعديل التصنيف">✏️</button>
+                  <button type="button" class="icon-btn cat-act-btn" style="color:var(--danger)" data-del-cat="${escapeHtml(c.id)}" title="حذف التصنيف">✕</button>
+                </div>
+              </div>`
             )
             .join('')}
         </div>
@@ -1560,10 +1697,16 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
   const defaultDebtDir = editTx?.debtDirection || opts.debtDirection || 'lend';
   const defaultContactId = editTx?.contactId || opts.contactId || contacts[0]?.id || '';
   const defaultAmount = editTx?.amount ?? (linkedSubObj ? linkedSubObj.amount : '');
-  const defaultWalletId = editTx?.walletId || linkedSubObj?.walletId || state.wallets[0]?.id;
+  const fallbackDefaultWallet = getDefaultWalletId(state);
+  const defaultWalletId = editTx?.walletId || linkedSubObj?.walletId || fallbackDefaultWallet;
+  const defaultToWalletId =
+    editTx?.toWalletId ||
+    state.wallets.find((w) => w.id !== defaultWalletId)?.id ||
+    fallbackDefaultWallet;
   const defaultCategoryId =
     editTx?.categoryId || linkedSubObj?.categoryId || 'exp_subscriptions';
   const defaultNote = editTx?.note ?? (linkedSubObj ? linkedSubObj.name : '');
+  const defaultTime = editTx ? editTx.time || '' : currentTimeHHMM();
 
   const buildCategoryOptions = (type) =>
     state.categories
@@ -1668,12 +1811,19 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
 
       <div class="form-row">
         <div class="form-group">
+          <label class="form-label">الوقت (اختياري)</label>
+          <input type="time" class="input" id="tx-time" value="${escapeHtml(defaultTime)}" />
+        </div>
+        <div class="form-group">
           <label class="form-label" id="tx-wallet-label">${currentType === 'transfer' ? 'من محفظة' : 'المحفظة'}</label>
           <select class="select" id="tx-wallet">${walletOptions(defaultWalletId)}</select>
         </div>
+      </div>
+
+      <div class="form-row">
         <div class="form-group ${currentType === 'transfer' ? '' : 'hidden'}" id="tx-towallet-group">
           <label class="form-label">إلى محفظة</label>
-          <select class="select" id="tx-towallet">${walletOptions(editTx?.toWalletId || state.wallets[1]?.id || state.wallets[0]?.id)}</select>
+          <select class="select" id="tx-towallet">${walletOptions(defaultToWalletId)}</select>
         </div>
         <div class="form-group ${currentType === 'transfer' || currentType === 'debt' ? 'hidden' : ''}" id="tx-cat-group">
           <label class="form-label">التصنيف</label>
@@ -1702,6 +1852,18 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
               : ''
           }
         </div>
+      </div>
+
+      <div class="form-group" style="padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+        <div style="font-weight:700;font-size:12px;margin-bottom:8px" class="muted">خيارات متقدمة (مستقلة عن بعضها)</div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-bottom:6px">
+          <input type="checkbox" id="tx-ex-bal" ${editTx?.excludeFromBalance ? 'checked' : ''} />
+          <span>🚫 عدم التأثير على رصيد المحفظة</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="tx-ex-stats" ${editTx?.excludeFromStats ? 'checked' : ''} />
+          <span>📊 عدم التأثير على إحصائيات الشهر</span>
+        </label>
       </div>
 
       <button type="submit" class="btn btn-primary btn-full">${editTx ? 'حفظ التعديلات' : 'حفظ المعاملة'}</button>
@@ -1818,11 +1980,14 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       e.preventDefault();
       const amount = Number(body.querySelector('#tx-amount').value);
       const date = body.querySelector('#tx-date').value;
+      const time = body.querySelector('#tx-time').value || '';
       const walletId = body.querySelector('#tx-wallet').value;
       const toWalletId = body.querySelector('#tx-towallet').value;
       const categoryId = body.querySelector('#tx-category').value;
       const note = body.querySelector('#tx-note').value.trim();
       const personName = body.querySelector('#tx-person').value.trim();
+      const excludeFromBalance = body.querySelector('#tx-ex-bal').checked;
+      const excludeFromStats = body.querySelector('#tx-ex-stats').checked;
 
       if (currentType === 'transfer' && walletId === toWalletId) {
         showToast('اختر محفظة مختلفة للتحويل إليها');
@@ -1851,11 +2016,14 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           linkedDebtId: debtId,
           amount,
           date,
+          time,
           walletId,
           toWalletId: null,
           categoryId: null,
           note,
           personName: contact.name,
+          excludeFromBalance,
+          excludeFromStats,
           receiptImage: receiptDataUrl || '',
           createdAt: editTx?.createdAt || new Date().toISOString()
         };
@@ -1872,6 +2040,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           paidAmount: 0,
           currency: walletObj?.currency || state.settings.defaultCurrency,
           startDate: date,
+          startTime: time,
           dueDate: existingDebt?.dueDate || '',
           note,
           payments: existingDebt?.payments || [],
@@ -1897,11 +2066,14 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         type: currentType,
         amount,
         date,
+        time,
         walletId,
         toWalletId: currentType === 'transfer' ? toWalletId : null,
         categoryId: currentType === 'transfer' ? null : categoryId,
         note,
         personName,
+        excludeFromBalance,
+        excludeFromStats,
         receiptImage: receiptDataUrl || '',
         createdAt: editTx?.createdAt || new Date().toISOString()
       };
@@ -2527,7 +2699,7 @@ export function openContactStatementModal(ctx, contactId) {
                             ${e.note ? `<span>${escapeHtml(e.note)}</span>` : ''}
                           </div>
                           <div class="tx-meta">
-                            <span>📅 ${escapeHtml(e.date)}</span>
+                            <span>📅 ${escapeHtml(e.date)}${e.time ? ` • 🕐 ${escapeHtml(e.time)}` : ''}</span>
                             ${e.dueDate ? `<span>• استحقاق: ${escapeHtml(e.dueDate)}</span>` : ''}
                           </div>
                         </div>
@@ -2814,7 +2986,7 @@ export function openRecurringModal(ctx) {
         <div class="form-group">
           <label class="form-label">المحفظة</label>
           <select class="select" id="r-wallet">
-            ${state.wallets.map((w) => `<option value="${w.id}">${w.icon} ${escapeHtml(w.name)}</option>`).join('')}
+            ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}" ${getDefaultWalletId(state) === w.id ? 'selected' : ''}>${escapeHtml(w.icon)} ${escapeHtml(w.name)}</option>`).join('')}
           </select>
         </div>
       </div>
@@ -2888,12 +3060,19 @@ export function openCategoryModal(ctx, editCat = null) {
   openModal(editCat ? 'تعديل التصنيف' : 'تصنيف مخصص جديد', html, (body) => {
     body.querySelector('#cat-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const catType = body.querySelector('#c-type').value;
+      const sameTypeCats = (ctx.state.categories || []).filter((c) => c.type === catType);
+      const nextOrder =
+        editCat && editCat.order !== undefined && editCat.order !== null
+          ? Number(editCat.order)
+          : sameTypeCats.length;
       await db.put('categories', {
         id: editCat ? editCat.id : uid('cat'),
         name: body.querySelector('#c-name').value.trim(),
-        type: body.querySelector('#c-type').value,
+        type: catType,
         icon: body.querySelector('#c-icon').value.trim() || '🏷️',
-        color: body.querySelector('#c-color').value
+        color: body.querySelector('#c-color').value,
+        order: nextOrder
       });
       closeModal();
       showToast(editCat ? 'تم تحديث التصنيف' : 'تمت إضافة التصنيف');
@@ -2963,6 +3142,11 @@ export function openBalanceCardModal(ctx, editCard = null) {
       </div>
 
       <div class="form-group">
+        <label class="form-label">ملاحظة اختيارية</label>
+        <input class="input" id="bc-note" placeholder="مثلاً: مخصصة لمصاريف البيت، حسابات التوفير..." value="${escapeHtml(editCard?.note || '')}" />
+      </div>
+
+      <div class="form-group">
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
           <input type="checkbox" id="bc-enabled" ${editCard ? (editCard.enabled !== false ? 'checked' : '') : 'checked'} />
           <span>إظهار البطاقة على الشاشة الرئيسية</span>
@@ -2978,6 +3162,7 @@ export function openBalanceCardModal(ctx, editCard = null) {
       e.preventDefault();
       const title = body.querySelector('#bc-title').value.trim();
       const icon = body.querySelector('#bc-icon').value.trim() || '📊';
+      const note = body.querySelector('#bc-note').value.trim();
       const walletIds = Array.from(body.querySelectorAll('input[name="bc-wallet"]:checked')).map(
         (el) => el.value
       );
@@ -2996,6 +3181,7 @@ export function openBalanceCardModal(ctx, editCard = null) {
         id: editCard ? editCard.id : uid('bc'),
         title,
         icon,
+        note,
         walletIds,
         enabled
       };
@@ -3065,7 +3251,7 @@ export function openSubscriptionModal(ctx, editSub = null, onSaved = null) {
         <div class="form-group">
           <label class="form-label">المحفظة الافتراضية</label>
           <select class="select" id="s-wallet">
-            ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}" ${(editSub?.walletId || state.wallets[0]?.id) === w.id ? 'selected' : ''}>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)}</option>`).join('')}
+            ${state.wallets.map((w) => `<option value="${escapeHtml(w.id)}" ${(editSub?.walletId || getDefaultWalletId(state)) === w.id ? 'selected' : ''}>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group">
@@ -3204,7 +3390,7 @@ export function openSubscriptionDetailsModal(ctx, subId) {
                         <div style="min-width:0;flex:1">
                           <div style="font-weight:700;font-size:13px">${escapeHtml(tx.note || sub.name)}</div>
                           <div class="muted" style="font-size:12px">
-                            📅 ${escapeHtml(tx.date)}${tw ? ` • ${escapeHtml(tw.icon || '👛')} ${escapeHtml(tw.name)}` : ''}
+                            📅 ${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}${tw ? ` • ${escapeHtml(tw.icon || '👛')} ${escapeHtml(tw.name)}` : ''}
                           </div>
                         </div>
                         <div style="display:flex;align-items:center;gap:6px">
@@ -3491,4 +3677,4 @@ export function openFirebaseGuideModal() {
   });
 }
 
-export { downloadJSONBackup, exportTransactionsCSV, printMonthlyReport, resetAllData, seedDemoData };
+export { downloadJSONBackup, downloadReceiptImage, exportTransactionsCSV, printMonthlyReport, resetAllData, seedDemoData };

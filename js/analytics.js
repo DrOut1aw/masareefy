@@ -6,6 +6,7 @@ export function computeWalletBalances(state) {
     map.set(w.id, Number(w.initialBalance) || 0);
   }
   for (const tx of state.transactions) {
+    if (tx.excludeFromBalance) continue;
     const amt = Number(tx.amount) || 0;
     if (tx.type === 'income') {
       if (map.has(tx.walletId)) map.set(tx.walletId, map.get(tx.walletId) + amt);
@@ -45,8 +46,22 @@ export function shiftMonth(monthKey, delta) {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
 }
 
-export function computeMonthStats(state, monthKey = currentMonthKey()) {
-  const txs = state.transactions.filter((t) => (t.date || '').startsWith(monthKey));
+export function computeMonthStats(state, monthKey = currentMonthKey(), opts = {}) {
+  const walletFilterSet = Array.isArray(opts.walletIds) ? new Set(opts.walletIds) : null;
+  const hiddenWalletIds = new Set(
+    (state.wallets || []).filter((w) => w.excludeFromTotal).map((w) => w.id)
+  );
+
+  const txs = state.transactions.filter((t) => {
+    if (!(t.date || '').startsWith(monthKey)) return false;
+    if (t.excludeFromStats) return false;
+    if (walletFilterSet) {
+      return walletFilterSet.has(t.walletId);
+    }
+    if (t.walletId && hiddenWalletIds.has(t.walletId)) return false;
+    return true;
+  });
+
   let income = 0;
   let expense = 0;
   const byCategory = new Map();
@@ -139,11 +154,19 @@ export function computeSmartAnalytics(state, monthKey = currentMonthKey()) {
   const incomeDeltaPct =
     prev.income > 0 ? Math.round(((curr.income - prev.income) / prev.income) * 100) : null;
 
-  // Highest spending weekday in this month
+  // Highest spending weekday in this month (excluding hidden wallets & excludeFromStats)
+  const hiddenWalletIds = new Set(
+    (state.wallets || []).filter((w) => w.excludeFromTotal).map((w) => w.id)
+  );
   const dayNames = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
   const byWeekday = [0, 0, 0, 0, 0, 0, 0];
   for (const tx of state.transactions) {
-    if (tx.type === 'expense' && (tx.date || '').startsWith(monthKey)) {
+    if (
+      tx.type === 'expense' &&
+      !tx.excludeFromStats &&
+      (!tx.walletId || !hiddenWalletIds.has(tx.walletId)) &&
+      (tx.date || '').startsWith(monthKey)
+    ) {
       const [ty, tm, td] = tx.date.split('-').map(Number);
       const wd = new Date(ty, tm - 1, td).getDay();
       byWeekday[wd] += Number(tx.amount) || 0;

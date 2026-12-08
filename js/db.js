@@ -196,8 +196,24 @@ export async function loadAllState() {
       db.get('settings', 'main')
     ]);
 
-  transactions.sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+  transactions.sort((a, b) => {
+    const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    const tCmp = String(b.time || '').localeCompare(String(a.time || ''));
+    if (tCmp !== 0) return tCmp;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
   contacts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+
+  const defaultOrderMap = new Map(DEFAULT_CATEGORIES.map((c, idx) => [c.id, idx]));
+  categories.sort((a, b) => {
+    const aHas = a.order !== undefined && a.order !== null && Number.isFinite(Number(a.order));
+    const bHas = b.order !== undefined && b.order !== null && Number.isFinite(Number(b.order));
+    const aOrd = aHas ? Number(a.order) : (defaultOrderMap.get(a.id) ?? 9999);
+    const bOrd = bHas ? Number(b.order) : (defaultOrderMap.get(b.id) ?? 9999);
+    if (aOrd !== bOrd) return aOrd - bOrd;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
+  });
 
   return {
     wallets,

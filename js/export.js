@@ -41,7 +41,18 @@ function triggerDownload(blob, filename) {
 
 export function exportTransactionsCSV(state, filteredTx = null) {
   const list = filteredTx || state.transactions;
-  const headers = ['التاريخ', 'النوع', 'التصنيف', 'المحفظة', 'إلى محفظة', 'المبلغ', 'الشخص/الجهة', 'ملاحظات'];
+  const headers = [
+    'التاريخ',
+    'الوقت',
+    'النوع',
+    'التصنيف',
+    'المحفظة',
+    'إلى محفظة',
+    'المبلغ',
+    'الشخص/الجهة',
+    'ملاحظات',
+    'خيارات الاستبعاد'
+  ];
   const typeMap = { expense: 'مصروف', income: 'دخل', transfer: 'تحويل', debt: 'دين / سلفة' };
   const debtDirMap = {
     lend: 'أقرضت / أعطيت (لي)',
@@ -66,8 +77,12 @@ export function exportTransactionsCSV(state, filteredTx = null) {
         ? `اشتراك: ${subName} — ${t.note}`
         : `اشتراك: ${subName}`
       : t.note || '';
+    const exFlags = [];
+    if (t.excludeFromBalance) exFlags.push('لا يؤثر على الرصيد');
+    if (t.excludeFromStats) exFlags.push('مستبعد من الإحصائيات');
     return [
       t.date || '',
+      t.time || '',
       typeMap[t.type] || t.type,
       cat
         ? cat.name
@@ -80,7 +95,8 @@ export function exportTransactionsCSV(state, filteredTx = null) {
       toW ? `${toW.name} (${toW.currency})` : '',
       t.amount,
       personName,
-      noteWithSub
+      noteWithSub,
+      exFlags.join(' | ')
     ].map(escapeCSV).join(',');
   });
 
@@ -135,15 +151,21 @@ export function printMonthlyReport(state, monthKey) {
             ? `${t.note} (${personName})`
             : personName
           : t.note || '';
-      const noteDisplay = subName
+      const subNote = subName
         ? baseNote && baseNote !== subName
           ? `اشتراك: ${subName} — ${baseNote}`
           : `اشتراك: ${subName}`
-        : baseNote || '-';
+        : baseNote;
+      const exFlags = [];
+      if (t.excludeFromBalance) exFlags.push('لا يؤثر على الرصيد');
+      if (t.excludeFromStats) exFlags.push('مستبعد من الإحصائيات');
+      const noteDisplay =
+        [subNote, exFlags.length ? `[${exFlags.join('، ')}]` : ''].filter(Boolean).join(' ') || '-';
+      const dateTimeDisplay = t.time ? `${t.date || ''} ${t.time}` : t.date || '';
 
       return `
         <tr>
-          <td>${escapeHtml(t.date || '')}</td>
+          <td>${escapeHtml(dateTimeDisplay)}</td>
           <td>${escapeHtml(typeLabel)}</td>
           <td>${escapeHtml(categoryDisplay)}</td>
           <td>${escapeHtml(w ? w.name : '-')}</td>
@@ -239,6 +261,29 @@ export function printMonthlyReport(state, monthKey) {
   };
 
   setTimeout(triggerIframePrint, 150);
+}
+
+export function downloadReceiptImage(dataUrl, dateStr = '') {
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    throw new Error('لا توجد صورة صالحة للتحميل.');
+  }
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) {
+    throw new Error('صيغة الصورة غير مدعومة للتحميل.');
+  }
+  const mime = match[1];
+  const b64 = match[2];
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const extMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const ext = extMap[mime] || 'jpg';
+  const safeDate =
+    dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : todayISO();
+  const blob = new Blob([bytes], { type: mime });
+  triggerDownload(blob, `masareefy-receipt-${safeDate}.${ext}`);
 }
 
 export function compressReceiptImage(file, maxDim = 850, initialQuality = 0.7) {
