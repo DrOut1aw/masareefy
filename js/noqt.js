@@ -113,23 +113,22 @@ function getDescendantIds(contactId, allContacts) {
 
 export function formatNoqtValueHtml(tx, currency, hide) {
   const gType = tx.noqtGiftType || 'cash';
-  const desc = escapeHtml(tx.noqtGiftDesc || 'هدية');
+  const isOnUs = tx.noqtDirection === 'on_us';
+  const giftBadge = `<span class="badge ${isOnUs ? 'badge-danger' : 'badge-ok'}">📦 ${escapeHtml(tx.noqtGiftDesc || 'هدية')}</span>`;
   if (gType === 'in_kind') {
-    return `📦 هدية عينية: ${desc}`;
+    return giftBadge;
   }
   if (gType === 'both') {
-    return `💵 ${formatMoney(tx.amount, currency, hide)} + 📦 ${desc}`;
+    return `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"><span>💵 ${formatMoney(tx.amount, currency, hide)}</span>${giftBadge}</span>`;
   }
   return formatMoney(tx.amount, currency, hide);
 }
 
 export function computeNoqtStats(txList) {
-  let forUsPendingCash = 0;
-  let forUsPendingInKind = 0;
-  let onUsPendingCash = 0;
-  let onUsPendingInKind = 0;
-  let totalCashVolume = 0;
-  let totalInKindCount = 0;
+  let forUsCash = 0;
+  let onUsCash = 0;
+  const forUsInKind = [];
+  const onUsInKind = [];
 
   for (const tx of txList) {
     if (!tx.isNoqt) continue;
@@ -138,32 +137,62 @@ export function computeNoqtStats(txList) {
     const hasInKind = gType === 'in_kind' || gType === 'both';
     const amt = hasCash ? Number(tx.amount) || 0 : 0;
 
-    totalCashVolume += amt;
-    if (hasInKind) totalInKindCount++;
-
-    if (!tx.noqtReturned) {
-      if (tx.noqtDirection === 'on_us') {
-        onUsPendingCash += amt;
-        if (hasInKind) onUsPendingInKind++;
-      } else {
-        forUsPendingCash += amt;
-        if (hasInKind) forUsPendingInKind++;
-      }
+    if (tx.noqtDirection === 'on_us') {
+      onUsCash += amt;
+      if (hasInKind) onUsInKind.push(tx.noqtGiftDesc || 'هدية');
+    } else {
+      forUsCash += amt;
+      if (hasInKind) forUsInKind.push(tx.noqtGiftDesc || 'هدية');
     }
   }
 
-  const netAfterReturn = onUsPendingCash - forUsPendingCash;
+  const netCash = forUsCash - onUsCash;
+  const hasCashActivity = forUsCash > 0 || onUsCash > 0;
+  const totalCashVolume = forUsCash + onUsCash;
+  const totalInKindCount = forUsInKind.length + onUsInKind.length;
 
   return {
-    forUsPendingCash,
-    forUsPendingInKind,
-    onUsPendingCash,
-    onUsPendingInKind,
-    netAfterReturn,
+    forUsCash,
+    onUsCash,
+    netCash,
+    hasCashActivity,
+    forUsInKind,
+    onUsInKind,
     totalCashVolume,
     totalInKindCount,
     totalCount: txList.length
   };
+}
+
+function renderCashTripleBadges(stats, currency, hide) {
+  const badges = [];
+  if (stats.forUsCash > 0) {
+    badges.push(`<span class="badge badge-ok">لنا ${formatMoney(stats.forUsCash, currency, hide)}</span>`);
+  }
+  if (stats.onUsCash > 0) {
+    badges.push(`<span class="badge badge-danger">علينا ${formatMoney(stats.onUsCash, currency, hide)}</span>`);
+  }
+  if (stats.hasCashActivity) {
+    if (stats.netCash > 0) {
+      badges.push(`<span class="badge badge-net-ok">صافي: لنا ${formatMoney(stats.netCash, currency, hide)}</span>`);
+    } else if (stats.netCash < 0) {
+      badges.push(`<span class="badge badge-net-danger">صافي: علينا ${formatMoney(Math.abs(stats.netCash), currency, hide)}</span>`);
+    } else {
+      badges.push(`<span class="badge badge-net-neutral">متعادل 0</span>`);
+    }
+  }
+  return badges.join('');
+}
+
+function renderInKindColoredBadges(stats) {
+  const badges = [];
+  for (const desc of stats.forUsInKind) {
+    badges.push(`<span class="badge badge-ok">📦 ${escapeHtml(desc)}</span>`);
+  }
+  for (const desc of stats.onUsInKind) {
+    badges.push(`<span class="badge badge-danger">📦 ${escapeHtml(desc)}</span>`);
+  }
+  return badges.join('');
 }
 
 function filterNoqtTransactions(ctx, allNoqtTxs, contactsById) {
@@ -172,8 +201,6 @@ function filterNoqtTransactions(ctx, allNoqtTxs, contactsById) {
 
   return allNoqtTxs.filter((tx) => {
     if (nf.direction && nf.direction !== 'all' && tx.noqtDirection !== nf.direction) return false;
-    if (nf.status === 'pending' && tx.noqtReturned) return false;
-    if (nf.status === 'returned' && !tx.noqtReturned) return false;
     const gType = tx.noqtGiftType || 'cash';
     if (nf.giftType && nf.giftType !== 'all' && gType !== nf.giftType) return false;
     if (nf.occasion && nf.occasion !== 'all' && tx.noqtOccasion !== nf.occasion) return false;
@@ -238,7 +265,6 @@ export function renderNoqtTab(ctx) {
   const nf = ctx.noqtFilters || {
     search: '',
     direction: 'all',
-    status: 'all',
     giftType: 'all',
     occasion: 'all',
     family: 'all'
@@ -248,25 +274,34 @@ export function renderNoqtTab(ctx) {
   const contacts = state.contacts || [];
   const contactsById = new Map(contacts.map((c) => [c.id, c]));
   const allNoqtTxs = (state.transactions || []).filter((t) => t.isNoqt);
-  const stats = computeNoqtStats(allNoqtTxs);
+  const allStats = computeNoqtStats(allNoqtTxs);
   const families = getAllNoqtFamilies(state);
 
-  // Group Noqt txs by contactId for quick lookup
+  // Group Noqt txs by contactId for per-person net calculation
   const noqtByContact = new Map();
   for (const tx of allNoqtTxs) {
-    const cid = tx.contactId || '__unassigned__';
+    const cid = tx.contactId || `__unassigned_${tx.id}`;
     if (!noqtByContact.has(cid)) noqtByContact.set(cid, []);
     noqtByContact.get(cid).push(tx);
   }
 
-  const netLabel =
-    stats.netAfterReturn > 0
-      ? `علينا صافي ${formatMoney(stats.netAfterReturn, currency, hide)}`
-      : stats.netAfterReturn < 0
-        ? `لنا صافي ${formatMoney(Math.abs(stats.netAfterReturn), currency, hide)}`
+  // Compute top summary cards based on per-person netCash
+  let totalNetForUs = 0;
+  let totalNetOnUs = 0;
+  for (const txs of noqtByContact.values()) {
+    const pStats = computeNoqtStats(txs);
+    if (pStats.netCash > 0) totalNetForUs += pStats.netCash;
+    else if (pStats.netCash < 0) totalNetOnUs += Math.abs(pStats.netCash);
+  }
+  const overallNet = totalNetForUs - totalNetOnUs;
+  const overallNetLabel =
+    overallNet > 0
+      ? `لنا صافي ${formatMoney(overallNet, currency, hide)}`
+      : overallNet < 0
+        ? `علينا صافي ${formatMoney(Math.abs(overallNet), currency, hide)}`
         : 'متعادل 0';
-  const netCls =
-    stats.netAfterReturn > 0 ? 'text-exp' : stats.netAfterReturn < 0 ? 'text-inc' : '';
+  const overallNetCls =
+    overallNet > 0 ? 'text-inc' : overallNet < 0 ? 'text-exp' : '';
 
   const q = (nf.search || '').trim().toLowerCase();
 
@@ -285,7 +320,6 @@ export function renderNoqtTab(ctx) {
       .join('');
 
     const indentPx = Math.min(level, 5) * 14;
-    const totalInKindPending = mStats.forUsPendingInKind + mStats.onUsPendingInKind;
 
     return `
       <div class="tree-node-wrap" style="margin-right:${indentPx}px">
@@ -297,9 +331,8 @@ export function renderNoqtTab(ctx) {
             <div class="tree-member-meta">
               ${member.relationDesc ? `<span class="badge badge-info">${escapeHtml(member.relationDesc)}</span>` : ''}
               ${member.contactGroup ? `<span class="badge" style="background:var(--border);color:var(--text-muted)">${escapeHtml(member.contactGroup)}</span>` : ''}
-              ${mStats.forUsPendingCash > 0 ? `<span class="badge badge-ok">لنا ${formatMoney(mStats.forUsPendingCash, currency, hide)}</span>` : ''}
-              ${mStats.onUsPendingCash > 0 ? `<span class="badge badge-danger">علينا ${formatMoney(mStats.onUsPendingCash, currency, hide)}</span>` : ''}
-              ${totalInKindPending > 0 ? `<span class="badge badge-warn">📦 ${totalInKindPending} عيني</span>` : ''}
+              ${renderCashTripleBadges(mStats, currency, hide)}
+              ${renderInKindColoredBadges(mStats)}
             </div>
           </div>
           <div class="tree-node-actions">
@@ -343,10 +376,8 @@ export function renderNoqtTab(ctx) {
         const famMemberIds = new Set(famMembers.map((m) => m.id));
         const famTxs = allNoqtTxs.filter((t) => famMemberIds.has(t.contactId));
         const fStats = computeNoqtStats(famTxs);
-        const fInKindPending = fStats.forUsPendingInKind + fStats.onUsPendingInKind;
         const isCollapsed = collapsed.has(fam);
 
-        // Build parent -> children map inside this family
         const childrenMap = new Map();
         const roots = [];
         for (const m of famMembers) {
@@ -360,7 +391,6 @@ export function renderNoqtTab(ctx) {
 
         const visited = new Set();
         let treeNodesHtml = roots.map((r) => renderMemberNode(r, 0, childrenMap, visited)).join('');
-        // Render any cyclic orphans safely if any exist
         for (const m of famMembers) {
           if (!visited.has(m.id)) {
             treeNodesHtml += renderMemberNode(m, 0, childrenMap, visited);
@@ -370,16 +400,16 @@ export function renderNoqtTab(ctx) {
         return `
           <div class="card family-tree-card">
             <div class="family-tree-head" data-toggle-family="${escapeHtml(fam)}">
-              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;flex:1">
                 <span class="family-chevron">${isCollapsed ? '◂' : '▾'}</span>
                 <strong style="font-size:16px">🌳 ${escapeHtml(fam)}</strong>
                 <span class="badge badge-info">${famMembers.length} أفراد</span>
-                ${fStats.forUsPendingCash > 0 ? `<span class="badge badge-ok">لنا ${formatMoney(fStats.forUsPendingCash, currency, hide)}</span>` : ''}
-                ${fStats.onUsPendingCash > 0 ? `<span class="badge badge-danger">علينا ${formatMoney(fStats.onUsPendingCash, currency, hide)}</span>` : ''}
-                ${fInKindPending > 0 ? `<span class="badge badge-warn">📦 ${fInKindPending} عيني</span>` : ''}
+                ${renderCashTripleBadges(fStats, currency, hide)}
+                ${renderInKindColoredBadges(fStats)}
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0">
                 <button type="button" class="btn btn-soft btn-sm" data-noqt-add-root-member="${escapeHtml(fam)}">+ إضافة فرد</button>
+                <button type="button" class="btn btn-danger btn-sm" data-noqt-del-family="${escapeHtml(fam)}" title="حذف العائلة">🗑️ حذف</button>
               </div>
             </div>
             ${
@@ -398,12 +428,11 @@ export function renderNoqtTab(ctx) {
       })
       .join('');
 
-    // Contacts without familyName that have Noqt txs or Noqt metadata
     const unattached = contacts
       .filter((c) => {
         if ((c.familyName || '').trim()) return false;
         const hasNoqt = (noqtByContact.get(c.id) || []).length > 0;
-        const hasMeta = Boolean(c.contactGroup || c.relationDesc);
+        const hasMeta = Boolean(c.contactGroup || c.relationDesc || c.isNoqtMember);
         if (!hasNoqt && !hasMeta) return false;
         if (nf.family && nf.family !== 'all' && nf.family !== '__none__') return false;
         if (!q) return true;
@@ -448,7 +477,6 @@ export function renderNoqtTab(ctx) {
         ? `<div class="stack" style="gap:12px">${familyCardsHtml}${unattachedHtml}</div>`
         : `<div class="empty-state">لم تُضف عائلات أو مجاملات بعد. اضغط <strong>«🌳 + إضافة عيلة جديدة»</strong> أو <strong>«🎁 + تسجيل نقوط»</strong> أو استورد ملف CSV للبدء.</div>`;
   } else {
-    // Timeline view
     const filteredTxs = sortNoqtChronological(filterNoqtTransactions(ctx, allNoqtTxs, contactsById));
     bodyContentHtml =
       filteredTxs.length === 0
@@ -478,7 +506,6 @@ export function renderNoqtTab(ctx) {
                               : `<strong>${escapeHtml(lineage)}</strong>`
                           }
                           ${tx.noqtOccasion ? `<span class="badge badge-info">${escapeHtml(tx.noqtOccasion)}</span>` : ''}
-                          ${tx.noqtReturned ? `<span class="badge badge-ok">✅ تم الرد${tx.noqtReturnedDate ? ` (${escapeHtml(tx.noqtReturnedDate)})` : ''}</span>` : ''}
                         </div>
                         <div class="tx-meta" style="margin-top:4px">
                           ${tx.date ? `<span>📅 ${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}</span>` : `<span class="badge badge-warn">بدون تاريخ</span>`}
@@ -491,8 +518,7 @@ export function renderNoqtTab(ctx) {
                     <div class="noqt-row-side">
                       <div class="tx-amount ${isOnUs ? 'text-exp' : 'text-inc'}" style="font-size:14px">${valueHtml}</div>
                       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-                        <button type="button" class="btn ${tx.noqtReturned ? 'btn-outline' : 'btn-soft'} btn-sm" data-noqt-toggle-ret="${escapeHtml(tx.id)}">${tx.noqtReturned ? '↩️ إلغاء الرد' : '✅ تم الرد'}</button>
-                        ${!tx.noqtReturned ? `<button type="button" class="btn btn-primary btn-sm" data-noqt-reply="${escapeHtml(tx.id)}">🤝 رد المجاملة الآن</button>` : ''}
+                        <button type="button" class="btn btn-primary btn-sm" data-noqt-reply="${escapeHtml(tx.id)}">🤝 رد المجاملة الآن</button>
                         <button type="button" class="icon-btn" style="width:30px;height:30px;font-size:13px" data-noqt-edit="${escapeHtml(tx.id)}" title="تعديل">✏️</button>
                         <button type="button" class="icon-btn" style="width:30px;height:30px;font-size:13px" data-noqt-del="${escapeHtml(tx.id)}" title="حذف">🗑️</button>
                       </div>
@@ -512,32 +538,32 @@ export function renderNoqtTab(ctx) {
         <div class="stat-card">
           <div class="stat-icon inc">🟢</div>
           <div>
-            <div class="stat-label">لنا (منتظر رده)</div>
-            <div class="stat-value text-inc">${formatMoney(stats.forUsPendingCash, currency, hide)}</div>
-            ${stats.forUsPendingInKind > 0 ? `<small class="muted">+ ${stats.forUsPendingInKind} هدايا عينية</small>` : ''}
+            <div class="stat-label">لنا (صافي عند الناس)</div>
+            <div class="stat-value text-inc">${formatMoney(totalNetForUs, currency, hide)}</div>
+            ${allStats.forUsInKind.length > 0 ? `<small class="text-inc" style="font-weight:700">📦 ${allStats.forUsInKind.length} عيني لنا</small>` : ''}
           </div>
         </div>
         <div class="stat-card">
           <div class="stat-icon exp">🔴</div>
           <div>
-            <div class="stat-label">علينا (واجب رده)</div>
-            <div class="stat-value text-exp">${formatMoney(stats.onUsPendingCash, currency, hide)}</div>
-            ${stats.onUsPendingInKind > 0 ? `<small class="muted">+ ${stats.onUsPendingInKind} هدايا عينية</small>` : ''}
+            <div class="stat-label">علينا (صافي للناس)</div>
+            <div class="stat-value text-exp">${formatMoney(totalNetOnUs, currency, hide)}</div>
+            ${allStats.onUsInKind.length > 0 ? `<small class="text-exp" style="font-weight:700">📦 ${allStats.onUsInKind.length} عيني علينا</small>` : ''}
           </div>
         </div>
         <div class="stat-card">
           <div class="stat-icon net">⚖️</div>
           <div>
-            <div class="stat-label">الصافي بعد الرد</div>
-            <div class="stat-value ${netCls}" style="font-size:16px">${netLabel}</div>
+            <div class="stat-label">الصافي العام</div>
+            <div class="stat-value ${overallNetCls}" style="font-size:16px">${overallNetLabel}</div>
           </div>
         </div>
         <div class="stat-card">
           <div class="stat-icon sav">📊</div>
           <div>
-            <div class="stat-label">إجمالي حركة النقوط</div>
-            <div class="stat-value">${formatMoney(stats.totalCashVolume, currency, hide)}</div>
-            ${stats.totalInKindCount > 0 ? `<small class="muted">${stats.totalInKindCount} هدايا عينية</small>` : `<small class="muted">${stats.totalCount} سجل</small>`}
+            <div class="stat-label">إجمالي الحركة</div>
+            <div class="stat-value">${formatMoney(allStats.totalCashVolume, currency, hide)}</div>
+            ${allStats.totalInKindCount > 0 ? `<small class="muted">📦 ${allStats.totalInKindCount} هدايا عينية</small>` : `<small class="muted">${allStats.totalCount} سجل</small>`}
           </div>
         </div>
       </div>
@@ -579,11 +605,6 @@ export function renderNoqtTab(ctx) {
                 <option value="all" ${nf.direction === 'all' ? 'selected' : ''}>كل الاتجاهات</option>
                 <option value="for_us" ${nf.direction === 'for_us' ? 'selected' : ''}>🟢 لنا</option>
                 <option value="on_us" ${nf.direction === 'on_us' ? 'selected' : ''}>🔴 علينا</option>
-              </select>
-              <select id="noqt-filter-status" class="select" style="flex:1;min-width:110px">
-                <option value="all" ${nf.status === 'all' ? 'selected' : ''}>كل الحالات</option>
-                <option value="pending" ${nf.status === 'pending' ? 'selected' : ''}>منتظر الرد</option>
-                <option value="returned" ${nf.status === 'returned' ? 'selected' : ''}>تم الرد ✅</option>
               </select>
               <select id="noqt-filter-gtype" class="select" style="flex:1;min-width:110px">
                 <option value="all" ${nf.giftType === 'all' ? 'selected' : ''}>نقدي وعيني</option>
@@ -745,6 +766,7 @@ export function openNoqtMemberModal(ctx, opts = {}) {
         parentContactId,
         relationDesc,
         contactGroup,
+        isNoqtMember: true,
         createdAt: editMember?.createdAt || new Date().toISOString()
       };
 
@@ -773,7 +795,6 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
   const { state, refresh } = ctx;
   const replyToTx = opts.replyToTx || null;
   const contacts = state.contacts || [];
-  const contactsById = new Map(contacts.map((c) => [c.id, c]));
   const families = getAllNoqtFamilies(state);
 
   let direction = editTx
@@ -808,12 +829,8 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
     <form id="noqt-tx-form">
       ${
         replyToTx
-          ? `<div style="padding:10px 12px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--border);margin-bottom:12px">
-              <div style="font-weight:700;font-size:13px;margin-bottom:6px">🤝 رد مجاملة سابقة (${escapeHtml(replyToTx.noqtOccasion || 'مناسبة')})</div>
-              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
-                <input type="checkbox" id="nq-mark-orig-returned" checked />
-                <span>تحديد المجاملة السابقة كـ «تم الرد ✅» تلقائياً عند الحفظ</span>
-              </label>
+          ? `<div style="padding:10px 12px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--border);margin-bottom:12px;font-size:13px;font-weight:700">
+              🤝 تسجيل رد مجاملة جديدة بالاتجاه المعاكس (مع بقاء السجل القديم كما هو)
             </div>`
           : ''
       }
@@ -905,21 +922,15 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
         <input class="input" id="nq-note" placeholder="أي تفاصيل إضافية..." value="${escapeHtml(editTx?.note || '')}" />
       </div>
 
-      <div class="form-group" style="padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+      <div id="nq-ex-wrap" class="form-group ${giftType === 'in_kind' ? 'hidden' : ''}" style="padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-bottom:6px">
-          <input type="checkbox" id="nq-returned" ${editTx?.noqtReturned ? 'checked' : ''} />
-          <span>✅ تم الرد بالفعل</span>
+          <input type="checkbox" id="nq-ex-bal" ${editTx?.excludeFromBalance ? 'checked' : ''} />
+          <span>🚫 عدم التأثير على رصيد المحفظة (أرشيف قديم)</span>
         </label>
-        <div id="nq-ex-wrap" class="${giftType === 'in_kind' ? 'hidden' : ''}">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-bottom:6px">
-            <input type="checkbox" id="nq-ex-bal" ${editTx?.excludeFromBalance ? 'checked' : ''} />
-            <span>🚫 عدم التأثير على رصيد المحفظة (أرشيف قديم)</span>
-          </label>
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
-            <input type="checkbox" id="nq-ex-stats" ${editTx?.excludeFromStats ? 'checked' : ''} />
-            <span>📊 عدم التأثير على إحصائيات الشهر</span>
-          </label>
-        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="nq-ex-stats" ${editTx?.excludeFromStats ? 'checked' : ''} />
+          <span>📊 عدم التأثير على إحصائيات الشهر</span>
+        </label>
       </div>
 
       <button type="submit" class="btn btn-primary btn-full">${editTx ? 'حفظ التعديلات' : 'حفظ المجاملة 🎁'}</button>
@@ -983,6 +994,7 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
         parentContactId: null,
         relationDesc: '',
         contactGroup: familyName ? 'عائلة' : '',
+        isNoqtMember: true,
         createdAt: new Date().toISOString()
       };
       await db.put('contacts', newContact);
@@ -1016,7 +1028,6 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
 
       const date = body.querySelector('#nq-date').value || '';
       const time = date ? body.querySelector('#nq-time').value || '' : '';
-      const noqtReturned = body.querySelector('#nq-returned').checked;
       const excludeFromBalance = isInKindOnly ? true : body.querySelector('#nq-ex-bal').checked;
       const excludeFromStats = isInKindOnly ? true : body.querySelector('#nq-ex-stats').checked;
 
@@ -1039,24 +1050,12 @@ export function openNoqtModal(ctx, editTx = null, opts = {}) {
         noqtGiftType: giftType,
         noqtGiftDesc,
         noqtOccasion: body.querySelector('#nq-occasion').value,
-        noqtReturned,
-        noqtReturnedDate: noqtReturned ? editTx?.noqtReturnedDate || todayISO() : '',
         noqtVia: body.querySelector('#nq-via').value.trim(),
         receiptImage: editTx?.receiptImage || '',
         createdAt: editTx?.createdAt || new Date().toISOString()
       };
 
       await db.put('transactions', txItem);
-
-      const markOrigChk = body.querySelector('#nq-mark-orig-returned');
-      if (replyToTx && markOrigChk?.checked) {
-        const orig = await db.get('transactions', replyToTx.id);
-        if (orig) {
-          orig.noqtReturned = true;
-          orig.noqtReturnedDate = date || todayISO();
-          await db.put('transactions', orig);
-        }
-      }
 
       closeModal();
       showToast(editTx ? 'تم تحديث سجل النقوط ✓' : replyToTx ? 'تم تسجيل رد المجاملة بنجاح 🤝' : 'تم تسجيل النقوط بنجاح 🎁');
@@ -1082,6 +1081,15 @@ export function openMemberProfileModal(ctx, contactId) {
   const mStats = computeNoqtStats(memberTxs);
   const children = contacts.filter((c) => c.parentContactId === member.id);
 
+  const netText = !mStats.hasCashActivity
+    ? '—'
+    : mStats.netCash > 0
+      ? `صافي: لنا ${formatMoney(mStats.netCash, currency, hide)}`
+      : mStats.netCash < 0
+        ? `صافي: علينا ${formatMoney(Math.abs(mStats.netCash), currency, hide)}`
+        : 'متعادل 0';
+  const netCls = mStats.netCash > 0 ? 'text-inc' : mStats.netCash < 0 ? 'text-exp' : '';
+
   const html = `
     <div class="stack" style="gap:14px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:12px;background:var(--bg-elev);border-radius:14px;border:1px solid var(--border)">
@@ -1103,20 +1111,27 @@ export function openMemberProfileModal(ctx, contactId) {
 
       <div class="ledger-summary-box">
         <div>
-          <small class="muted">لنا (منتظر رده)</small>
-          <strong class="text-inc">${formatMoney(mStats.forUsPendingCash, currency, hide)}</strong>
-          ${mStats.forUsPendingInKind > 0 ? `<small class="muted">+ ${mStats.forUsPendingInKind} عيني</small>` : ''}
+          <small class="muted">إجمالي لنا</small>
+          <strong class="text-inc">${formatMoney(mStats.forUsCash, currency, hide)}</strong>
         </div>
         <div>
-          <small class="muted">علينا (واجب رده)</small>
-          <strong class="text-exp">${formatMoney(mStats.onUsPendingCash, currency, hide)}</strong>
-          ${mStats.onUsPendingInKind > 0 ? `<small class="muted">+ ${mStats.onUsPendingInKind} عيني</small>` : ''}
+          <small class="muted">إجمالي علينا</small>
+          <strong class="text-exp">${formatMoney(mStats.onUsCash, currency, hide)}</strong>
         </div>
         <div>
-          <small class="muted">إجمالي السجلات</small>
-          <strong>${memberTxs.length} مجاملة</strong>
+          <small class="muted">الصافي النقدي</small>
+          <strong class="${netCls}">${netText}</strong>
         </div>
       </div>
+
+      ${
+        mStats.totalInKindCount > 0
+          ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:var(--bg-elev);border-radius:12px;border:1px solid var(--border)">
+              <small class="muted" style="font-weight:700">الهدايا العينية:</small>
+              ${renderInKindColoredBadges(mStats)}
+            </div>`
+          : ''
+      }
 
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn btn-primary btn-sm" id="mp-add-noqt">🎁 + تسجيل نقوط</button>
@@ -1152,7 +1167,6 @@ export function openMemberProfileModal(ctx, contactId) {
                             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                               <span class="badge ${isOnUs ? 'badge-danger' : 'badge-ok'}">${isOnUs ? '🔴 علينا' : '🟢 لنا'}</span>
                               ${tx.noqtOccasion ? `<span class="badge badge-info">${escapeHtml(tx.noqtOccasion)}</span>` : ''}
-                              ${tx.noqtReturned ? `<span class="badge badge-ok">✅ تم الرد</span>` : ''}
                             </div>
                             <div class="muted" style="font-size:12px;margin-top:4px">
                               ${tx.date ? `📅 ${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}` : '📅 بدون تاريخ'}
@@ -1163,8 +1177,7 @@ export function openMemberProfileModal(ctx, contactId) {
                           <strong class="${isOnUs ? 'text-exp' : 'text-inc'}" style="font-size:14px">${valueHtml}</strong>
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-                          <button type="button" class="btn ${tx.noqtReturned ? 'btn-outline' : 'btn-soft'} btn-sm" data-mp-toggle-ret="${escapeHtml(tx.id)}">${tx.noqtReturned ? '↩️ إلغاء الرد' : '✅ تم الرد'}</button>
-                          ${!tx.noqtReturned ? `<button type="button" class="btn btn-primary btn-sm" data-mp-reply="${escapeHtml(tx.id)}">🤝 رد المجاملة الآن</button>` : ''}
+                          <button type="button" class="btn btn-primary btn-sm" data-mp-reply="${escapeHtml(tx.id)}">🤝 رد المجاملة الآن</button>
                           <button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-mp-edit-tx="${escapeHtml(tx.id)}">✏️</button>
                           <button type="button" class="icon-btn" style="width:28px;height:28px;font-size:12px" data-mp-del-tx="${escapeHtml(tx.id)}">🗑️</button>
                         </div>
@@ -1192,7 +1205,6 @@ export function openMemberProfileModal(ctx, contactId) {
         return;
       }
       if (!confirm(`هل تريد حذف «${member.name}» من شجرة العائلات؟`)) return;
-      // Reparent direct children to member's parent so no child is lost
       for (const ch of children) {
         ch.parentContactId = member.parentContactId || null;
         await db.put('contacts', ch);
@@ -1220,19 +1232,6 @@ export function openMemberProfileModal(ctx, contactId) {
 
     body.querySelectorAll('[data-mp-open-child]').forEach((btn) => {
       btn.addEventListener('click', () => openMemberProfileModal(ctx, btn.dataset.mpOpenChild));
-    });
-
-    body.querySelectorAll('[data-mp-toggle-ret]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const tx = await db.get('transactions', btn.dataset.mpToggleRet);
-        if (!tx) return;
-        tx.noqtReturned = !tx.noqtReturned;
-        tx.noqtReturnedDate = tx.noqtReturned ? todayISO() : '';
-        await db.put('transactions', tx);
-        showToast(tx.noqtReturned ? 'تم تحديدها كـ «تم الرد ✅»' : 'تم إلغاء حالة الرد');
-        await refresh();
-        reopen();
-      });
     });
 
     body.querySelectorAll('[data-mp-reply]').forEach((btn) => {
@@ -1327,11 +1326,6 @@ function normalizeDirection(val) {
   return 'for_us';
 }
 
-function normalizeReturned(val) {
-  const s = String(val || '').trim().toLowerCase();
-  return ['yes', 'نعم', 'true', '1', 'تم', 'تم الرد'].includes(s);
-}
-
 function normalizeDateInput(val) {
   const s = String(val || '').trim();
   if (!s) return '';
@@ -1352,7 +1346,6 @@ function buildNoqtDedupKey(contactId, rec) {
     String(rec.noqtGiftDesc || '').trim().toLowerCase(),
     String(rec.noqtOccasion || '').trim().toLowerCase(),
     String(rec.date || '').trim(),
-    rec.noqtReturned ? '1' : '0',
     String(rec.noqtVia || '').trim().toLowerCase(),
     String(rec.note || '').trim().toLowerCase()
   ].join('|');
@@ -1366,7 +1359,7 @@ export function openNoqtCsvImportModal(ctx) {
     <div class="stack" style="gap:12px">
       <p class="muted" style="font-size:13px;margin:0">
         اختر ملف CSV بصيغة UTF-8 يحتوي على الأعمدة:
-        <code>العائلة، الأب في الشجرة، الشخص، وصف القرابة، الدائرة، المناسبة، نوع النقوط، المبلغ، وصف الهدية، النوع، تم الرد، التاريخ، الوسيط، ملاحظات</code>.
+        <code>العائلة، الأب في الشجرة، الشخص، وصف القرابة، الدائرة، المناسبة، نوع النقوط، المبلغ، وصف الهدية، النوع، التاريخ، الوسيط، ملاحظات</code>.
       </p>
 
       <div class="form-group" style="margin-bottom:0">
@@ -1420,7 +1413,6 @@ export function openNoqtCsvImportModal(ctx) {
           amount: colIdx(['المبلغ', 'amount']),
           giftDesc: colIdx(['وصف الهدية', 'الهدية', 'giftDesc']),
           dir: colIdx(['النوع', 'الاتجاه', 'direction']),
-          returned: colIdx(['تم الرد', 'returned']),
           date: colIdx(['التاريخ', 'date']),
           via: colIdx(['الوسيط', 'بواسطة', 'via']),
           note: colIdx(['ملاحظات', 'ملاحظة', 'note'])
@@ -1475,7 +1467,6 @@ export function openNoqtCsvImportModal(ctx) {
           const amount = giftType === 'in_kind' ? 0 : rawAmt;
           const giftDesc = getCell(r, idx.giftDesc);
           const direction = normalizeDirection(getCell(r, idx.dir));
-          const returned = normalizeReturned(getCell(r, idx.returned));
           const date = normalizeDateInput(getCell(r, idx.date));
           const via = getCell(r, idx.via);
           const note = getCell(r, idx.note);
@@ -1523,7 +1514,6 @@ export function openNoqtCsvImportModal(ctx) {
             amount,
             noqtGiftDesc: giftDesc,
             noqtDirection: direction,
-            noqtReturned: returned,
             date,
             noqtVia: via,
             note
@@ -1625,6 +1615,7 @@ export function openNoqtCsvImportModal(ctx) {
               parentContactId: null,
               relationDesc: '',
               contactGroup: 'عائلة',
+              isNoqtMember: true,
               createdAt: new Date().toISOString()
             };
             workingContacts.push(parentObj);
@@ -1644,6 +1635,7 @@ export function openNoqtCsvImportModal(ctx) {
             parentContactId: parentId,
             relationDesc: rec.relationDesc,
             contactGroup: rec.contactGroup,
+            isNoqtMember: true,
             createdAt: new Date().toISOString()
           };
           workingContacts.push(contactObj);
@@ -1690,8 +1682,6 @@ export function openNoqtCsvImportModal(ctx) {
           noqtGiftType: rec.noqtGiftType,
           noqtGiftDesc: rec.noqtGiftDesc || '',
           noqtOccasion: rec.noqtOccasion || 'أخرى',
-          noqtReturned: Boolean(rec.noqtReturned),
-          noqtReturnedDate: rec.noqtReturned ? rec.date || todayISO() : '',
           noqtVia: rec.noqtVia || '',
           receiptImage: '',
           createdAt: new Date().toISOString()
@@ -1737,8 +1727,6 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
   if (fFam) fFam.addEventListener('change', (e) => { ctx.noqtFilters.family = e.target.value; renderCurrentTab(); });
   const fDir = root.querySelector('#noqt-filter-dir');
   if (fDir) fDir.addEventListener('change', (e) => { ctx.noqtFilters.direction = e.target.value; renderCurrentTab(); });
-  const fStatus = root.querySelector('#noqt-filter-status');
-  if (fStatus) fStatus.addEventListener('change', (e) => { ctx.noqtFilters.status = e.target.value; renderCurrentTab(); });
   const fGtype = root.querySelector('#noqt-filter-gtype');
   if (fGtype) fGtype.addEventListener('change', (e) => { ctx.noqtFilters.giftType = e.target.value; renderCurrentTab(); });
   const fOcc = root.querySelector('#noqt-filter-occ');
@@ -1751,6 +1739,50 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
       if (ctx.noqtCollapsedFamilies.has(fam)) ctx.noqtCollapsedFamilies.delete(fam);
       else ctx.noqtCollapsedFamilies.add(fam);
       renderCurrentTab();
+    });
+  });
+
+  root.querySelectorAll('[data-noqt-del-family]').forEach((el) => {
+    el.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const fam = el.dataset.noqtDelFamily;
+      if (!fam) return;
+      const members = (ctx.state.contacts || []).filter(
+        (c) => (c.familyName || '').trim() === fam
+      );
+
+      const confirmMsg =
+        members.length === 0
+          ? `هل تريد حذف «${fam}»؟`
+          : `تحتوي «${fam}» على ${members.length} فرد.\nسيتم حذف العائلة ونقل جميع أفرادها إلى قسم «👤 أفراد بدون عائلة» دون حذف أي شخص أو أي سجل نقوط.\nهل تريد المتابعة؟`;
+
+      if (!confirm(confirmMsg)) return;
+
+      // Remove family name from settings.noqtFamilies
+      ctx.state.settings.noqtFamilies = (ctx.state.settings.noqtFamilies || []).filter(
+        (f) => String(f || '').trim() !== fam
+      );
+      await db.put('settings', ctx.state.settings);
+
+      // Move all family members safely to unattached section without losing any data
+      if (members.length > 0) {
+        const moved = members.map((m) => ({
+          ...m,
+          familyName: '',
+          parentContactId: null,
+          isNoqtMember: true
+        }));
+        await db.putMany('contacts', moved);
+      }
+
+      ctx.noqtCollapsedFamilies.delete(fam);
+      if (ctx.noqtFilters.family === fam) ctx.noqtFilters.family = 'all';
+      showToast(
+        members.length > 0
+          ? `تم حذف «${fam}» ونقل ${members.length} فرد إلى «أفراد بدون عائلة»`
+          : `تم حذف «${fam}»`
+      );
+      await ctx.refresh();
     });
   });
 
@@ -1793,18 +1825,6 @@ export function bindNoqtEvents(root, ctx, renderCurrentTab) {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       openMemberProfileModal(ctx, el.dataset.noqtProfile);
-    });
-  });
-
-  root.querySelectorAll('[data-noqt-toggle-ret]').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const tx = await db.get('transactions', el.dataset.noqtToggleRet);
-      if (!tx) return;
-      tx.noqtReturned = !tx.noqtReturned;
-      tx.noqtReturnedDate = tx.noqtReturned ? todayISO() : '';
-      await db.put('transactions', tx);
-      showToast(tx.noqtReturned ? 'تم تحديدها كـ «تم الرد ✅»' : 'تم إلغاء حالة الرد');
-      await ctx.refresh();
     });
   });
 

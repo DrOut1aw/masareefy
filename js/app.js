@@ -96,7 +96,6 @@ const ctx = {
   noqtFilters: {
     search: '',
     direction: 'all',
-    status: 'all',
     giftType: 'all',
     occasion: 'all',
     family: 'all'

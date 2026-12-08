@@ -273,11 +273,14 @@ function renderTxRow(tx, state, currency) {
           : 'text-exp';
 
   const gType = tx.noqtGiftType || 'cash';
+  const noqtGiftBadge = isNoqt
+    ? `<span class="badge ${tx.noqtDirection === 'on_us' ? 'badge-danger' : 'badge-ok'}">📦 ${escapeHtml(tx.noqtGiftDesc || 'هدية')}</span>`
+    : '';
   const amountHtml = isNoqt
     ? gType === 'in_kind'
-      ? `📦 هدية عينية: ${escapeHtml(tx.noqtGiftDesc || 'هدية')}`
+      ? noqtGiftBadge
       : gType === 'both'
-        ? `💵 ${formatMoney(tx.amount, txCurr, hide)} + 📦 ${escapeHtml(tx.noqtGiftDesc || 'هدية')}`
+        ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"><span>💵 ${formatMoney(tx.amount, txCurr, hide)}</span>${noqtGiftBadge}</span>`
         : `${sign}${formatMoney(tx.amount, txCurr, hide)}`
     : `${sign}${formatMoney(tx.amount, txCurr, hide)}`;
 
@@ -289,7 +292,6 @@ function renderTxRow(tx, state, currency) {
           <div class="tx-title">
             ${isNoqt ? `<span class="badge ${tx.noqtDirection === 'on_us' ? 'badge-danger' : 'badge-ok'}" style="margin-left:6px">${tx.noqtDirection === 'on_us' ? '🎁 نقوط علينا' : '🎁 نقوط لنا'}</span>` : ''}
             ${isNoqt && tx.noqtOccasion ? `<span class="badge badge-info" style="margin-left:6px">${escapeHtml(tx.noqtOccasion)}</span>` : ''}
-            ${isNoqt && tx.noqtReturned ? `<span class="badge badge-ok" style="margin-left:6px">✅ تم الرد</span>` : ''}
             ${isDebt ? `<span class="badge badge-warn" style="margin-left:6px">${escapeHtml(debtMeta.label)}</span>` : ''}
             ${tx.subscriptionId ? `<span class="badge badge-info" style="margin-left:6px">🔄 اشتراك: ${escapeHtml(linkedSub ? linkedSub.name : 'اشتراك')}</span>` : ''}
             ${escapeHtml(title)} ${tx.note ? `<span class="muted" style="font-weight:500">— ${escapeHtml(tx.note)}</span>` : ''}
@@ -1068,7 +1070,7 @@ export function renderDebts(ctx) {
   const contacts = (state.contacts || []).filter((c) => {
     if (contactsWithDebts.has(c.id)) return true;
     const isNoqtTreeOnly = Boolean(
-      c.familyName || c.parentContactId || c.contactGroup || c.relationDesc || contactsWithNoqt.has(c.id)
+      c.isNoqtMember || c.familyName || c.parentContactId || c.contactGroup || c.relationDesc || contactsWithNoqt.has(c.id)
     );
     return !isNoqtTreeOnly;
   });

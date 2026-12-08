@@ -53,7 +53,6 @@ function formatNoqtSummary(t) {
     parts.push(`الهدية: ${t.noqtGiftDesc}`);
   }
   if (t.noqtVia) parts.push(`بواسطة: ${t.noqtVia}`);
-  if (t.noqtReturned) parts.push('تم الرد');
   return parts.join(' | ');
 }
 
