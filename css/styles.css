@@ -1789,6 +1789,24 @@ button, input, select, textarea {
   min-width: 0;
 }
 
+.debt-csv-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.debt-csv-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+
 @media (max-width: 600px) {
   .subtab-bar-3 {
     gap: 5px;
@@ -1817,6 +1835,10 @@ button, input, select, textarea {
   }
 
   .contact-dir-summaries {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .debt-csv-summary-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
