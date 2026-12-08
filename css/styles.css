@@ -1613,16 +1613,23 @@ button, input, select, textarea {
   border-radius: 14px;
 }
 
+.subtab-bar-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .subtab-btn {
   border: none;
   background: transparent;
-  padding: 10px 12px;
+  padding: 10px 10px;
   border-radius: 10px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--text-muted);
   cursor: pointer;
   transition: 0.16s ease;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
 }
 
 .subtab-btn.active {
@@ -1743,7 +1750,56 @@ button, input, select, textarea {
   flex-shrink: 0;
 }
 
+/* Noqt Personal Custom Note & Unified Contacts Directory */
+.noqt-custom-note-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-right: 3px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.contact-dir-card {
+  background: var(--bg-elev);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.contact-dir-summaries {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.contact-dir-summary-box {
+  padding: 8px 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+
 @media (max-width: 600px) {
+  .subtab-bar-3 {
+    gap: 5px;
+    padding: 4px;
+  }
+
+  .subtab-bar-3 .subtab-btn {
+    padding: 8px 6px;
+    font-size: 12px;
+  }
+
   .tree-node-actions {
     width: 100%;
     justify-content: flex-end;
@@ -1758,6 +1814,10 @@ button, input, select, textarea {
     align-items: stretch;
     padding-top: 8px;
     border-top: 1px solid var(--border);
+  }
+
+  .contact-dir-summaries {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
