@@ -1753,7 +1753,18 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
                 ? `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
                     <input type="checkbox" id="tx-sub-advance" checked />
                     <span>تقديم موعد الدفع القادم تلقائياً لدورة جديدة (${escapeHtml(SUB_CYCLE_LABELS[linkedSubObj.cycle] || 'شهري')})</span>
-                  </label>`
+                  </label>
+                  <div id="tx-sub-advance-options" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
+                      <input type="radio" name="tx-sub-basis" value="due" checked />
+                      <span>على أساس الموعد الأصلي للاشتراك (${escapeHtml(linkedSubObj.nextDueDate || todayISO())})</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
+                      <input type="radio" name="tx-sub-basis" value="payment" />
+                      <span>على أساس تاريخ الدفع الفعلي</span>
+                    </label>
+                    <div id="tx-sub-next-preview" class="muted" style="font-size:12px;font-weight:700;color:var(--accent);margin-top:2px"></div>
+                  </div>`
                 : ''
             }
           </div>`
@@ -1964,6 +1975,29 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
     };
     bindRemove();
 
+    // Live subscription next-due-date preview & toggle
+    const subAdvChk = body.querySelector('#tx-sub-advance');
+    const subAdvOptions = body.querySelector('#tx-sub-advance-options');
+    const subNextPreview = body.querySelector('#tx-sub-next-preview');
+    const txDateInput = body.querySelector('#tx-date');
+    if (subAdvChk && subAdvOptions && subNextPreview && opts.subscription) {
+      const updateSubPreview = () => {
+        subAdvOptions.classList.toggle('hidden', !subAdvChk.checked);
+        if (!subAdvChk.checked) return;
+        const basis = body.querySelector('input[name="tx-sub-basis"]:checked')?.value || 'due';
+        const payDate = txDateInput?.value || todayISO();
+        const baseDate = basis === 'payment' ? payDate : (opts.subscription.nextDueDate || payDate);
+        const computedNext = advanceSubscriptionDate(baseDate, opts.subscription.cycle);
+        subNextPreview.textContent = `الموعد القادم سيصبح: ${computedNext}`;
+      };
+      subAdvChk.addEventListener('change', updateSubPreview);
+      body.querySelectorAll('input[name="tx-sub-basis"]').forEach((r) => {
+        r.addEventListener('change', updateSubPreview);
+      });
+      if (txDateInput) txDateInput.addEventListener('change', updateSubPreview);
+      updateSubPreview();
+    }
+
     body.querySelector('#tx-receipt-file').addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -2091,7 +2125,9 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           : [];
         const targetSub = subsList.find((s) => s.id === opts.subscription.id);
         if (targetSub) {
-          targetSub.nextDueDate = advanceSubscriptionDate(targetSub.nextDueDate || date, targetSub.cycle);
+          const basis = body.querySelector('input[name="tx-sub-basis"]:checked')?.value || 'due';
+          const baseDate = basis === 'payment' ? date : (targetSub.nextDueDate || date);
+          targetSub.nextDueDate = advanceSubscriptionDate(baseDate, targetSub.cycle);
           state.settings.subscriptions = subsList;
           await db.put('settings', state.settings);
         }
