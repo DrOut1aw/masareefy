@@ -1,4 +1,4 @@
-const CACHE_NAME = 'masareefy-v1.4.1';
+const CACHE_NAME = 'masareefy-v1.5.0';
 const ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const ASSETS = [
   './js/cloudSync.js',
   './js/analytics.js',
   './js/export.js',
+  './js/noqt.js',
   './js/ui.js',
   './js/app.js',
   './icons/icon.svg',
