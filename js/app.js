@@ -70,10 +70,9 @@ const PAGE_TITLES = {
   dashboard: 'الرئيسية',
   transactions: 'المعاملات',
   wallets: 'المحافظ',
-  budgets: 'الميزانيات',
+  budgets: 'الميزانيات والأهداف',
   debts: 'الديون والأقساط',
-  subscriptions: 'الاشتراكات',
-  goals: 'الأهداف والمتكررة',
+  subscriptions: 'الاشتراكات والمتكررة',
   reports: 'التقارير والذكاء',
   settings: 'الإعدادات'
 };
@@ -110,14 +109,15 @@ function navigate(tab) {
     openMobileMoreModal(navigate);
     return;
   }
-  ctx.activeTab = tab;
-  document.getElementById('page-title').textContent = PAGE_TITLES[tab] || 'مصاريفي';
+  const targetTab = tab === 'goals' ? 'budgets' : tab;
+  ctx.activeTab = targetTab;
+  document.getElementById('page-title').textContent = PAGE_TITLES[targetTab] || 'مصاريفي';
   document.querySelectorAll('#side-nav .nav-item').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === tab);
+    b.classList.toggle('active', b.dataset.tab === targetTab);
   });
   document.querySelectorAll('#bottom-nav .bnav-item').forEach((b) => {
-    const isMoreTarget = ['budgets', 'debts', 'subscriptions', 'goals', 'settings'].includes(tab);
-    b.classList.toggle('active', b.dataset.tab === tab || (isMoreTarget && b.dataset.tab === 'more'));
+    const isMoreTarget = ['budgets', 'debts', 'subscriptions', 'settings'].includes(targetTab);
+    b.classList.toggle('active', b.dataset.tab === targetTab || (isMoreTarget && b.dataset.tab === 'more'));
   });
   renderCurrentTab();
 }

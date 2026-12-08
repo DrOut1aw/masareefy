@@ -355,7 +355,7 @@ export function renderDashboard(ctx) {
           <button class="hero-btn" data-open-tx="expense">➖ مصروف جديد</button>
           <button class="hero-btn" data-open-tx="income">➕ دخل جديد</button>
           <button class="hero-btn" data-open-tx="transfer">⇄ تحويل بين المحافظ</button>
-          <button class="hero-btn" data-nav="subscriptions">🔄 الاشتراكات${subAlerts.length ? ` (${subAlerts.length})` : ''}</button>
+          <button class="hero-btn" data-nav="subscriptions">🔄 الاشتراكات والمتكررة${subAlerts.length ? ` (${subAlerts.length})` : ''}</button>
           <button class="hero-btn" data-nav="reports">📊 التحليل الذكي</button>
         </div>
       </section>
@@ -480,7 +480,7 @@ export function renderDashboard(ctx) {
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">🚀 أهداف الادخار</h3>
-            <button class="btn btn-soft btn-sm" data-nav="goals">عرض الكل</button>
+            <button class="btn btn-soft btn-sm" data-nav="budgets">عرض الكل</button>
           </div>
           ${
             activeGoals.length === 0
@@ -678,7 +678,7 @@ export function renderBudgets(ctx) {
                   .map(
                     (b) => `
                     <div class="card" style="background:var(--bg-elev);box-shadow:none">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                         <div style="font-weight:800;font-size:15px">${escapeHtml(b.category.icon)} ${escapeHtml(b.category.name)}</div>
                         <span class="badge ${b.status === 'exceeded' ? 'badge-danger' : b.status === 'warning' ? 'badge-warn' : 'badge-ok'}">
                           ${b.status === 'exceeded' ? 'تجاوز الحد!' : b.status === 'warning' ? 'قارب الحد' : 'آمن'} (${b.pct}%)
@@ -687,16 +687,61 @@ export function renderBudgets(ctx) {
                       <div class="progress-track">
                         <div class="progress-fill ${b.status === 'exceeded' ? 'danger' : b.status === 'warning' ? 'warn' : ''}" style="width:${Math.min(100, b.pct)}%"></div>
                       </div>
-                      <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:10px">
+                      <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:13px;margin-bottom:10px">
                         <span class="muted">المنفق: <strong>${formatMoney(b.spent, currency, hide)}</strong></span>
                         <span class="muted">${b.remaining >= 0 ? 'المتبقي' : 'الزيادة'}: <strong class="${b.remaining < 0 ? 'text-exp' : 'text-inc'}">${formatMoney(Math.abs(b.remaining), currency, hide)}</strong></span>
                       </div>
-                      <div style="display:flex;gap:8px;justify-content:flex-end">
-                        <button class="btn btn-outline btn-sm" data-edit-budget="${b.id}">✏️ تعديل</button>
-                        <button class="btn btn-danger btn-sm" data-del-budget="${b.id}">🗑️ حذف</button>
+                      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+                        <button class="btn btn-outline btn-sm" data-edit-budget="${escapeHtml(b.id)}">✏️ تعديل</button>
+                        <button class="btn btn-danger btn-sm" data-del-budget="${escapeHtml(b.id)}">🗑️ حذف</button>
                       </div>
                     </div>`
                   )
+                  .join('')}
+              </div>`
+        }
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🚀 أهداف الادخار (${state.goals.length})</h3>
+            <small class="muted">خطط لأهدافك المالية وتابع نسبة الإنجاز خطوة بخطوة</small>
+          </div>
+          <button class="btn btn-primary btn-sm" data-action="add-goal">+ هدف جديد</button>
+        </div>
+
+        ${
+          state.goals.length === 0
+            ? `<div class="empty-state">لم تضف أي أهداف ادخار بعد.</div>`
+            : `<div class="grid-2">
+                ${state.goals
+                  .map((g) => {
+                    const pct = Math.min(100, Math.round(((g.currentAmount || 0) / (g.targetAmount || 1)) * 100));
+                    const rem = Math.max(0, (g.targetAmount || 0) - (g.currentAmount || 0));
+                    const curr = g.currency || currency;
+                    return `
+                      <div class="card" style="background:var(--bg-elev);box-shadow:none">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                          <div style="font-weight:800;font-size:16px">${escapeHtml(g.icon || '🎯')} ${escapeHtml(g.name)}</div>
+                          <span class="badge badge-ok">${pct}%</span>
+                        </div>
+                        <div class="progress-track">
+                          <div class="progress-fill" style="width:${pct}%;background:${g.color || 'var(--accent)'}"></div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:13px;margin-bottom:6px">
+                          <span>المدخر: <strong>${formatMoney(g.currentAmount, curr, hide)}</strong></span>
+                          <span>الهدف: <strong>${formatMoney(g.targetAmount, curr, hide)}</strong></span>
+                        </div>
+                        <div class="muted" style="font-size:12px;margin-bottom:10px">
+                          المتبقي: ${formatMoney(rem, curr, hide)} ${g.deadline ? `• الموعد المستهدف: ${escapeHtml(g.deadline)}` : ''}
+                        </div>
+                        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+                          <button class="btn btn-primary btn-sm" data-fund-goal="${escapeHtml(g.id)}">➕ إيداع مبلغ</button>
+                          <button class="btn btn-danger btn-sm" data-del-goal="${escapeHtml(g.id)}">🗑️</button>
+                        </div>
+                      </div>`;
+                  })
                   .join('')}
               </div>`
         }
@@ -1121,68 +1166,15 @@ export function renderSubscriptions(ctx) {
               </div>`
         }
       </div>
-    </div>
-  `;
-}
 
-export function renderGoalsAndRecurring(ctx) {
-  const { state } = ctx;
-  const currency = state.settings.defaultCurrency || 'EGP';
-  const hide = !!state.settings.hideBalances;
-  const freqLabel = { daily: 'يومي', weekly: 'أسبوعي', monthly: 'شهري', yearly: 'سنوي' };
-
-  return `
-    <div class="stack">
+      ${(() => {
+        const freqLabel = { daily: 'يومي', weekly: 'أسبوعي', monthly: 'شهري', yearly: 'سنوي' };
+        return `
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">🚀 أهداف الادخار</h3>
-            <small class="muted">خطط لأهدافك المالية وتابع نسبة الإنجاز خطوة بخطوة</small>
-          </div>
-          <button class="btn btn-primary btn-sm" data-action="add-goal">+ هدف جديد</button>
-        </div>
-
-        ${
-          state.goals.length === 0
-            ? `<div class="empty-state">لم تضف أي أهداف ادخار بعد.</div>`
-            : `<div class="grid-2">
-                ${state.goals
-                  .map((g) => {
-                    const pct = Math.min(100, Math.round(((g.currentAmount || 0) / (g.targetAmount || 1)) * 100));
-                    const rem = Math.max(0, (g.targetAmount || 0) - (g.currentAmount || 0));
-                    const curr = g.currency || currency;
-                    return `
-                      <div class="card" style="background:var(--bg-elev);box-shadow:none">
-                        <div style="display:flex;justify-content:space-between;align-items:center">
-                          <div style="font-weight:800;font-size:16px">${escapeHtml(g.icon || '🎯')} ${escapeHtml(g.name)}</div>
-                          <span class="badge badge-ok">${pct}%</span>
-                        </div>
-                        <div class="progress-track">
-                          <div class="progress-fill" style="width:${pct}%;background:${g.color || 'var(--accent)'}"></div>
-                        </div>
-                        <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
-                          <span>المدخر: <strong>${formatMoney(g.currentAmount, curr, hide)}</strong></span>
-                          <span>الهدف: <strong>${formatMoney(g.targetAmount, curr, hide)}</strong></span>
-                        </div>
-                        <div class="muted" style="font-size:12px;margin-bottom:10px">
-                          المتبقي: ${formatMoney(rem, curr, hide)} ${g.deadline ? `• الموعد المستهدف: ${g.deadline}` : ''}
-                        </div>
-                        <div style="display:flex;gap:8px;justify-content:flex-end">
-                          <button class="btn btn-primary btn-sm" data-fund-goal="${g.id}">➕ إيداع مبلغ</button>
-                          <button class="btn btn-danger btn-sm" data-del-goal="${g.id}">🗑️</button>
-                        </div>
-                      </div>`;
-                  })
-                  .join('')}
-              </div>`
-        }
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">🔄 المعاملات المتكررة التلقائية</h3>
-            <small class="muted">الراتب، الإيجار، الفواتير، والاشتراكات — تُضاف تلقائياً في موعدها</small>
+            <h3 class="card-title">🔁 المعاملات المتكررة التلقائية (${state.recurring.length})</h3>
+            <small class="muted">الراتب، الإيجار، والفواتير الثابتة — تُضاف تلقائياً في موعدها</small>
           </div>
           <button class="btn btn-primary btn-sm" data-action="add-recurring">+ معاملة متكررة</button>
         </div>
@@ -1198,30 +1190,35 @@ export function renderGoalsAndRecurring(ctx) {
                     return `
                       <div class="tx-row">
                         <div class="tx-main">
-                          <div class="tx-cat-icon" style="background:${cat?.color || '#64748b'}26">${escapeHtml(cat?.icon || '🔄')}</div>
+                          <div class="tx-cat-icon" style="background:${cat?.color || '#64748b'}26">${escapeHtml(cat?.icon || '🔁')}</div>
                           <div class="tx-info">
                             <div class="tx-title">${escapeHtml(r.title)} <span class="badge ${r.active ? 'badge-ok' : 'badge-warn'}">${r.active ? 'مفعّلة' : 'متوقفة'}</span></div>
                             <div class="tx-meta">
-                              <span>${freqLabel[r.frequency] || r.frequency}</span>
-                              <span>• التنفيذ القادم: ${r.nextRunDate || '-'}</span>
-                              ${w ? `<span>• ${w.icon} ${escapeHtml(w.name)}</span>` : ''}
+                              <span>${escapeHtml(freqLabel[r.frequency] || r.frequency)}</span>
+                              <span>• التنفيذ القادم: ${escapeHtml(r.nextRunDate || '-')}</span>
+                              ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : ''}
                             </div>
                           </div>
                         </div>
                         <div class="tx-right">
                           <div class="tx-amount ${r.type === 'income' ? 'text-inc' : 'text-exp'}">${formatMoney(r.amount, w?.currency || currency, hide)}</div>
-                          <button class="btn btn-soft btn-sm" data-run-rec="${r.id}" title="تسجيل الآن">▶️</button>
-                          <button class="btn btn-outline btn-sm" data-toggle-rec="${r.id}">${r.active ? 'إيقاف' : 'تفعيل'}</button>
-                          <button class="btn btn-danger btn-sm" data-del-rec="${r.id}">🗑️</button>
+                          <button class="btn btn-soft btn-sm" data-run-rec="${escapeHtml(r.id)}" title="تسجيل الآن">▶️</button>
+                          <button class="btn btn-outline btn-sm" data-toggle-rec="${escapeHtml(r.id)}">${r.active ? 'إيقاف' : 'تفعيل'}</button>
+                          <button class="btn btn-danger btn-sm" data-del-rec="${escapeHtml(r.id)}">🗑️</button>
                         </div>
                       </div>`;
                   })
                   .join('')}
               </div>`
         }
-      </div>
+      </div>`;
+      })()}
     </div>
   `;
+}
+
+export function renderGoalsAndRecurring(ctx) {
+  return renderBudgets(ctx);
 }
 
 export function renderReports(ctx) {
@@ -3283,10 +3280,9 @@ export function openSubscriptionDetailsModal(ctx, subId) {
 export function openMobileMoreModal(navigate) {
   const html = `
     <div class="stack" style="gap:10px">
-      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="subscriptions">🔄 الاشتراكات والتنبيهات</button>
-      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="budgets">🎯 الميزانيات الذكية</button>
+      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="budgets">🎯 الميزانيات والأهداف</button>
+      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="subscriptions">🔄 الاشتراكات والمتكررة</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="debts">🤝 الديون والأقساط</button>
-      <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="goals">🚀 أهداف الادخار والمعاملات المتكررة</button>
       <button class="btn btn-outline btn-full" style="justify-content:flex-start" data-go="settings">⚙️ الإعدادات والنسخ الاحتياطي</button>
     </div>
   `;
