@@ -140,7 +140,7 @@ export function exportTransactionsCSV(state, filteredTx = null) {
       t.time || '',
       typeDisplay,
       catDisplay,
-      w ? `${w.name} (${w.currency})` : '',
+      w ? `${w.name} (${w.currency})` : t.type === 'debt' || t.excludeFromBalance ? 'بدون محفظة / أرشيف' : '',
       toW ? `${toW.name} (${toW.currency})` : '',
       t.isNoqt && t.noqtGiftType === 'in_kind' ? `هدية عينية: ${t.noqtGiftDesc || 'هدية'}` : t.amount,
       lineage || personName,
@@ -234,7 +234,7 @@ export function printMonthlyReport(state, monthKey) {
           <td>${escapeHtml(dateTimeDisplay)}</td>
           <td>${escapeHtml(typeLabel)}</td>
           <td>${escapeHtml(categoryDisplay)}</td>
-          <td>${escapeHtml(w ? w.name : '-')}</td>
+          <td>${escapeHtml(w ? w.name : t.type === 'debt' || t.excludeFromBalance ? 'بدون محفظة / أرشيف' : '-')}</td>
           <td>${escapeHtml(noteDisplay)}</td>
           <td style="font-weight:700;color:${amtColor}">${escapeHtml(amountDisplay)}</td>
         </tr>`;

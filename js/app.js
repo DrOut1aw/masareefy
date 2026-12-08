@@ -45,6 +45,7 @@ import {
   openCloudAuthModal,
   openContactModal,
   openContactStatementModal,
+  openDebtCsvImportModal,
   openDebtModal,
   openDebtPaymentModal,
   openFirebaseConfigModal,
@@ -646,6 +647,7 @@ function bindDynamicEvents(root) {
       else if (act === 'add-budget') openBudgetModal(ctx);
       else if (act === 'add-contact') openContactModal(ctx);
       else if (act === 'add-debt') openTransactionModal(ctx, 'debt');
+      else if (act === 'import-debts-csv') openDebtCsvImportModal(ctx);
       else if (act === 'add-subscription') openSubscriptionModal(ctx);
       else if (act === 'add-balance-card') openBalanceCardModal(ctx);
       else if (act === 'add-goal') openGoalModal(ctx);

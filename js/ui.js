@@ -298,7 +298,7 @@ function renderTxRow(tx, state, currency) {
           </div>
           <div class="tx-meta">
             ${tx.date ? `<span>${escapeHtml(tx.date)}${tx.time ? ` • 🕐 ${escapeHtml(tx.time)}` : ''}</span>` : `<span class="badge badge-warn">بدون تاريخ</span>`}
-            ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : ''}
+            ${w ? `<span>• ${escapeHtml(w.icon)} ${escapeHtml(w.name)}</span>` : isDebt || tx.excludeFromBalance ? `<span>• 📁 بدون محفظة / أرشيف</span>` : ''}
             ${!isDebt && !isNoqt && tx.personName ? `<span>• 👤 ${escapeHtml(tx.personName)}</span>` : ''}
             ${isNoqt && tx.noqtVia ? `<span>• بواسطة: ${escapeHtml(tx.noqtVia)}</span>` : ''}
             ${tx.excludeFromBalance ? `<span class="badge badge-warn">🚫 لا يؤثر على الرصيد</span>` : ''}
@@ -887,6 +887,13 @@ export function computeContactLedger(contact, state) {
       ? (state.transactions || []).find((t) => t.id === d.linkedTxId)
       : null;
     const entryTime = d.startTime || linkedTx?.time || '';
+    const linkedWallet = linkedTx?.walletId
+      ? (state.wallets || []).find((w) => w.id === linkedTx.walletId)
+      : null;
+    const walletLabel = linkedWallet ? `${linkedWallet.icon || '👛'} ${linkedWallet.name}` : '';
+    const isArchive = Boolean(
+      linkedTx ? linkedTx.excludeFromBalance || !linkedTx.walletId : !d.linkedTxId
+    );
 
     if (d.debtDirection === 'repay_in') {
       owedToMeNet -= total;
@@ -898,6 +905,8 @@ export function computeContactLedger(contact, state) {
         amount: total,
         note: d.note || '',
         dueDate: '',
+        walletLabel,
+        isArchive,
         debtId: d.id,
         linkedTxId: d.linkedTxId || '',
         canDelete: true
@@ -915,6 +924,8 @@ export function computeContactLedger(contact, state) {
         amount: total,
         note: d.note || '',
         dueDate: '',
+        walletLabel,
+        isArchive,
         debtId: d.id,
         linkedTxId: d.linkedTxId || '',
         canDelete: true
@@ -943,6 +954,8 @@ export function computeContactLedger(contact, state) {
       remaining: rem,
       note: d.note || '',
       dueDate: d.dueDate || '',
+      walletLabel,
+      isArchive,
       debtId: d.id,
       linkedTxId: d.linkedTxId || '',
       canDelete: true
@@ -1120,6 +1133,7 @@ export function renderDebts(ctx) {
             <small class="muted">اضغط على أي شخص لعرض كشف حسابه التفصيلي أو مشاركته عبر واتساب</small>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-outline btn-sm" data-action="import-debts-csv">📥 استيراد من CSV</button>
             <button class="btn btn-soft btn-sm" data-action="add-contact">+ جهة اتصال</button>
             <button class="btn btn-primary btn-sm" data-action="add-debt">+ عملية / دين جديد</button>
           </div>
@@ -1750,7 +1764,9 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
   const defaultContactId = editTx?.contactId || opts.contactId || contacts[0]?.id || '';
   const defaultAmount = editTx?.amount ?? (linkedSubObj ? linkedSubObj.amount : '');
   const fallbackDefaultWallet = getDefaultWalletId(state);
-  const defaultWalletId = editTx?.walletId || linkedSubObj?.walletId || fallbackDefaultWallet;
+  const defaultWalletId = editTx
+    ? (editTx.walletId ?? '')
+    : linkedSubObj?.walletId || fallbackDefaultWallet;
   const defaultToWalletId =
     editTx?.toWalletId ||
     state.wallets.find((w) => w.id !== defaultWalletId)?.id ||
@@ -1769,7 +1785,8 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
       )
       .join('');
 
-  const walletOptions = (selectedId) =>
+  const walletOptions = (selectedId, allowEmpty = false) =>
+    `${allowEmpty ? `<option value="" ${!selectedId ? 'selected' : ''}>📁 بدون محفظة / أرشيف سابق</option>` : ''}` +
     state.wallets
       .map((w) => `<option value="${escapeHtml(w.id)}" ${selectedId === w.id ? 'selected' : ''}>${escapeHtml(w.icon)} ${escapeHtml(w.name)} (${escapeHtml(w.currency)})</option>`)
       .join('');
@@ -1880,7 +1897,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         </div>
         <div class="form-group">
           <label class="form-label" id="tx-wallet-label">${currentType === 'transfer' ? 'من محفظة' : 'المحفظة'}</label>
-          <select class="select" id="tx-wallet">${walletOptions(defaultWalletId)}</select>
+          <select class="select" id="tx-wallet">${walletOptions(defaultWalletId, currentType === 'debt')}</select>
         </div>
       </div>
 
@@ -1942,10 +1959,25 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
     const debtGroup = body.querySelector('#tx-debt-group');
     const personGroup = body.querySelector('#tx-person-group');
     const walletLabel = body.querySelector('#tx-wallet-label');
+    const walletSelect = body.querySelector('#tx-wallet');
+    const exBalChk = body.querySelector('#tx-ex-bal');
     const catSelect = body.querySelector('#tx-category');
     const debtContactSelect = body.querySelector('#tx-debt-contact');
     const debtContactSearch = body.querySelector('#tx-debt-contact-search');
     const qcBox = body.querySelector('#tx-quick-contact-box');
+
+    if (walletSelect && exBalChk) {
+      walletSelect.addEventListener('change', () => {
+        if (currentType === 'debt' && !walletSelect.value) {
+          exBalChk.checked = true;
+        }
+      });
+      exBalChk.addEventListener('change', () => {
+        if (currentType === 'debt' && !exBalChk.checked && !walletSelect.value) {
+          walletSelect.value = fallbackDefaultWallet;
+        }
+      });
+    }
 
     if (debtContactSearch) {
       debtContactSearch.addEventListener('input', () => {
@@ -1982,18 +2014,24 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
         toWGroup.classList.remove('hidden');
         personGroup.classList.remove('hidden');
         walletLabel.textContent = 'من محفظة';
+        walletSelect.innerHTML = walletOptions(walletSelect.value || fallbackDefaultWallet, false);
       } else if (currentType === 'debt') {
         catGroup.classList.add('hidden');
         toWGroup.classList.add('hidden');
         personGroup.classList.add('hidden');
         debtGroup.classList.remove('hidden');
         walletLabel.textContent = 'المحفظة';
+        walletSelect.innerHTML = walletOptions(
+          exBalChk.checked && !walletSelect.value ? '' : walletSelect.value || fallbackDefaultWallet,
+          true
+        );
       } else {
         debtGroup.classList.add('hidden');
         toWGroup.classList.add('hidden');
         catGroup.classList.remove('hidden');
         personGroup.classList.remove('hidden');
         walletLabel.textContent = 'المحفظة';
+        walletSelect.innerHTML = walletOptions(walletSelect.value || fallbackDefaultWallet, false);
         catSelect.innerHTML = buildCategoryOptions(currentType);
       }
     });
@@ -2105,10 +2143,15 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           showToast('اختر جهة اتصال أو أضف جهة اتصال جديدة أولاً');
           return;
         }
+        const finalWalletId = walletId ? walletId : null;
+        if (!finalWalletId && !excludeFromBalance) {
+          showToast('اختر محفظة أو فعّل خيار «عدم التأثير على رصيد المحفظة» للأرشيف');
+          return;
+        }
         const debtDirection = body.querySelector('#tx-debt-dir').value;
         const debtId = editTx?.linkedDebtId || uid('d');
         const existingDebt = editTx?.linkedDebtId ? await db.get('debts', editTx.linkedDebtId) : null;
-        const walletObj = state.wallets.find((w) => w.id === walletId);
+        const walletObj = finalWalletId ? state.wallets.find((w) => w.id === finalWalletId) : null;
 
         const txItem = {
           id: txId,
@@ -2119,7 +2162,7 @@ export function openTransactionModal(ctx, initialType = 'expense', editTx = null
           amount,
           date,
           time,
-          walletId,
+          walletId: finalWalletId,
           toWalletId: null,
           categoryId: null,
           note,
@@ -2804,6 +2847,7 @@ export function openContactStatementModal(ctx, contactId) {
                           </div>
                           <div class="tx-meta">
                             <span>📅 ${escapeHtml(e.date)}${e.time ? ` • 🕐 ${escapeHtml(e.time)}` : ''}</span>
+                            ${e.walletLabel ? `<span>• ${escapeHtml(e.walletLabel)}</span>` : e.isArchive ? `<span class="badge badge-warn">📁 بدون محفظة / أرشيف</span>` : ''}
                             ${e.dueDate ? `<span>• استحقاق: ${escapeHtml(e.dueDate)}</span>` : ''}
                           </div>
                         </div>
@@ -3777,6 +3821,599 @@ export function openFirebaseGuideModal() {
       } catch {
         showToast('حدّد النص وانسخه يدوياً');
       }
+    });
+  });
+}
+
+/* ==================== DEBTS CSV IMPORTER ==================== */
+
+function toAsciiDigits(val) {
+  return String(val ?? '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+function parseDebtCsvText(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some((cell) => cell !== '')) rows.push(row);
+  return rows;
+}
+
+function normalizeDebtCsvDirection(rawVal) {
+  const s = String(rawVal || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!s) return null;
+
+  if (
+    s === 'repay_in' ||
+    s === 'received' ||
+    s.includes('استلمت سداد') ||
+    s.includes('سداد مستلم') ||
+    s.includes('استلمت') ||
+    s.includes('سدد لي') ||
+    s.includes('دفع لي')
+  ) {
+    return 'repay_in';
+  }
+  if (
+    s === 'repay_out' ||
+    s === 'paid' ||
+    s.includes('سددت دين') ||
+    s.includes('سددت') ||
+    s.includes('سداد مدفوع') ||
+    s.includes('دفعت دين') ||
+    s.includes('دفعت له')
+  ) {
+    return 'repay_out';
+  }
+  if (
+    s === 'borrow' ||
+    s === 'i_owe' ||
+    s.includes('استلفت') ||
+    s.includes('أخذت') ||
+    s.includes('اخذت') ||
+    s.includes('اقترضت') ||
+    s.includes('عليّ') ||
+    s.includes('علي له')
+  ) {
+    return 'borrow';
+  }
+  if (
+    s === 'lend' ||
+    s === 'owed_to_me' ||
+    s.includes('أقرضت') ||
+    s.includes('اقرضت') ||
+    s.includes('أعطيت') ||
+    s.includes('اعطيت') ||
+    s.includes('سلّفت') ||
+    s.includes('سلفت') ||
+    s.includes('لي عنده')
+  ) {
+    return 'lend';
+  }
+  return null;
+}
+
+function normalizeDebtCsvDate(rawVal) {
+  const s = toAsciiDigits(rawVal).trim();
+  if (!s) return '';
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const isoMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (isoMatch) {
+    y = Number(isoMatch[1]);
+    m = Number(isoMatch[2]);
+    d = Number(isoMatch[3]);
+  } else {
+    const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmyMatch) {
+      d = Number(dmyMatch[1]);
+      m = Number(dmyMatch[2]);
+      y = Number(dmyMatch[3]);
+    }
+  }
+  if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  return '';
+}
+
+function resolveDebtDirection(d) {
+  if (d?.debtDirection) return d.debtDirection;
+  return d?.type === 'i_owe' ? 'borrow' : 'lend';
+}
+
+function buildDebtDedupKey(contactId, date, debtDirection, amount, note) {
+  return [
+    String(contactId || '').trim(),
+    String(date || '').trim(),
+    String(debtDirection || '').trim(),
+    Number(amount) || 0,
+    String(note || '').trim().toLowerCase()
+  ].join('|');
+}
+
+export function openDebtCsvImportModal(ctx) {
+  const { state, refresh } = ctx;
+  const currency = state.settings.defaultCurrency || 'EGP';
+  const hide = !!state.settings.hideBalances;
+  const contacts = [...(state.contacts || [])].sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''), 'ar')
+  );
+  const defaultWalletId = getDefaultWalletId(state);
+
+  let parsedRawRows = [];
+  let skippedInvalidCount = 0;
+  let fileLoaded = false;
+
+  const buildLinkContactOpts = (list, selectedId) => {
+    const base = `<option value="" ${!selectedId ? 'selected' : ''}>🤖 تلقائي — مطابقة/إنشاء حسب عمود «الشخص»</option>`;
+    return (
+      base +
+      list
+        .map((c) => {
+          const extra = [c.familyName, c.phone].filter(Boolean).join(' • ');
+          return `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>👤 ${escapeHtml(c.name)}${extra ? ` (${escapeHtml(extra)})` : ''}</option>`;
+        })
+        .join('')
+    );
+  };
+
+  const html = `
+    <div class="stack" style="gap:12px">
+      <p class="muted" style="font-size:13px;margin:0;line-height:1.6">
+        اختر ملف CSV بترميز UTF-8 يحتوي على الأعمدة القياسية:
+        <code>التاريخ، الشخص، اتجاه الدين، المبلغ، ملاحظات</code>.
+        (مثال للشخص: «أحمد علي»، والتاريخ: <code>YYYY-MM-DD</code> أو <code>DD/MM/YYYY</code>).
+      </p>
+
+      <div class="form-group" style="margin-bottom:0">
+        <input type="file" accept=".csv,text/csv" class="input" id="dcsv-file" />
+      </div>
+
+      <div class="form-group" style="margin-bottom:0;padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+        <label class="form-label" style="margin-bottom:6px">ربط ذكي بـ «👥 جهات الاتصال» (اختياري)</label>
+        <input type="search" class="input" id="dcsv-contact-search" placeholder="🔍 ابحث في جهات الاتصال لربط كل الصفوف بشخص محدد..." style="margin-bottom:6px" />
+        <select class="select" id="dcsv-link-contact">
+          ${buildLinkContactOpts(contacts, '')}
+        </select>
+        <small class="muted" style="display:block;margin-top:4px;font-size:11px">
+          اتركه على الوضع التلقائي لمطابقة الأسماء الموجودة أو إنشاء جهات اتصال جديدة دون تكرار.
+        </small>
+      </div>
+
+      <div id="dcsv-preview" class="hidden stack" style="gap:10px"></div>
+
+      <div style="padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-bottom:6px">
+          <input type="checkbox" id="dcsv-archive" checked />
+          <span>تفعيل عدم التأثير على رصيد المحافظ والإحصائيات للسجلات المستوردة (أرشيف سابق — بدون محفظة)</span>
+        </label>
+        <div id="dcsv-wallet-wrap" class="hidden" style="margin:8px 0 8px 0">
+          <label class="form-label" style="font-size:12px">المحفظة التي ستتأثر بالمعاملات المستوردة</label>
+          <select class="select" id="dcsv-wallet">
+            ${state.wallets
+              .map(
+                (w) =>
+                  `<option value="${escapeHtml(w.id)}" ${defaultWalletId === w.id ? 'selected' : ''}>${escapeHtml(w.icon || '👛')} ${escapeHtml(w.name)} (${escapeHtml(w.currency)})</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" id="dcsv-dedup" checked />
+          <span>تخطي السجلات المكررة المطابقة تماماً (نفس الشخص، التاريخ، الاتجاه، المبلغ، والملاحظة)</span>
+        </label>
+      </div>
+
+      <button type="button" class="btn btn-primary btn-full hidden" id="dcsv-confirm">تأكيد الاستيراد وحفظ الديون 📥</button>
+    </div>
+  `;
+
+  openModal('استيراد ديون وسلف من CSV', html, (body) => {
+    const fileInput = body.querySelector('#dcsv-file');
+    const contactSearch = body.querySelector('#dcsv-contact-search');
+    const linkSelect = body.querySelector('#dcsv-link-contact');
+    const archiveChk = body.querySelector('#dcsv-archive');
+    const walletWrap = body.querySelector('#dcsv-wallet-wrap');
+    const dedupChk = body.querySelector('#dcsv-dedup');
+    const previewEl = body.querySelector('#dcsv-preview');
+    const confirmBtn = body.querySelector('#dcsv-confirm');
+
+    const computePlan = () => {
+      const forcedContactId = linkSelect.value;
+      const forcedContact = forcedContactId
+        ? contacts.find((c) => c.id === forcedContactId) || null
+        : null;
+      const skipDups = dedupChk.checked;
+
+      const existingKeys = new Set(
+        (state.debts || []).map((d) =>
+          buildDebtDedupKey(
+            d.contactId,
+            d.startDate || '',
+            resolveDebtDirection(d),
+            Number(d.totalAmount) || 0,
+            d.note || ''
+          )
+        )
+      );
+      const seenKeys = new Set();
+      const simContacts = [...contacts];
+      const findSimContact = (name) => {
+        const key = String(name || '').trim().toLowerCase();
+        return simContacts.find((c) => String(c.name || '').trim().toLowerCase() === key) || null;
+      };
+
+      const totals = { lend: 0, borrow: 0, repay_in: 0, repay_out: 0 };
+      let dupCount = 0;
+      let missingPersonCount = 0;
+      let newContactsCount = 0;
+      const readyRows = [];
+
+      for (const rec of parsedRawRows) {
+        let targetContact = forcedContact;
+        let resolvedName = forcedContact ? forcedContact.name : rec.personName;
+        let simId = forcedContact ? forcedContact.id : '';
+
+        if (!targetContact) {
+          if (!resolvedName) {
+            missingPersonCount++;
+            continue;
+          }
+          let found = findSimContact(resolvedName);
+          if (!found) {
+            found = { id: `__new_${resolvedName.toLowerCase()}`, name: resolvedName };
+            simContacts.push(found);
+            newContactsCount++;
+          }
+          simId = found.id;
+          resolvedName = found.name;
+        }
+
+        const key = buildDebtDedupKey(simId, rec.date, rec.debtDirection, rec.amount, rec.note);
+        const isDup = existingKeys.has(key) || seenKeys.has(key);
+        if (isDup) dupCount++;
+        seenKeys.add(key);
+
+        if (skipDups && isDup) continue;
+
+        totals[rec.debtDirection] += rec.amount;
+        readyRows.push({ ...rec, resolvedName, isDup });
+      }
+
+      const netResult = (totals.lend - totals.repay_in) - (totals.borrow - totals.repay_out);
+      return {
+        readyRows,
+        totals,
+        netResult,
+        dupCount,
+        missingPersonCount,
+        newContactsCount,
+        forcedContact
+      };
+    };
+
+    const renderPreview = () => {
+      if (!fileLoaded) return;
+      const plan = computePlan();
+      const netLabel =
+        plan.netResult > 0
+          ? `لك عندهم ${formatMoney(plan.netResult, currency, hide)}`
+          : plan.netResult < 0
+            ? `عليك لهم ${formatMoney(Math.abs(plan.netResult), currency, hide)}`
+            : 'متعادل 0';
+      const netCls =
+        plan.netResult > 0 ? 'text-inc' : plan.netResult < 0 ? 'text-exp' : '';
+
+      const sampleHtml = plan.readyRows
+        .slice(0, 5)
+        .map((r) => {
+          const dirMeta = DEBT_DIR_META[r.debtDirection] || DEBT_DIR_META.lend;
+          return `
+            <div style="font-size:12px;padding:7px 9px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div style="min-width:0;flex:1">
+                <strong>${escapeHtml(r.resolvedName)}</strong>
+                <span class="badge badge-warn" style="margin-right:4px">${escapeHtml(dirMeta.label)}</span>
+                <div class="muted" style="font-size:11px;margin-top:2px">
+                  📅 ${escapeHtml(r.date)}${r.note ? ` • ${escapeHtml(r.note)}` : ''}
+                </div>
+              </div>
+              <strong class="${dirMeta.walletOut ? 'text-exp' : 'text-inc'}">${formatMoney(r.amount, currency, hide)}</strong>
+            </div>`;
+        })
+        .join('');
+
+      previewEl.innerHTML = `
+        <div class="debt-csv-summary-grid">
+          <div class="debt-csv-stat">
+            <small class="muted">العمليات الجاهزة للاستيراد</small>
+            <strong>${plan.readyRows.length}${plan.dupCount ? ` <span class="muted" style="font-size:11px">(${plan.dupCount} مكرر)</span>` : ''}</strong>
+          </div>
+          <div class="debt-csv-stat">
+            <small class="muted">الصافي الناتج</small>
+            <strong class="${netCls}">${netLabel}</strong>
+          </div>
+          <div class="debt-csv-stat">
+            <small class="muted">أقرضت (لي)</small>
+            <strong class="text-inc">${formatMoney(plan.totals.lend, currency, hide)}</strong>
+          </div>
+          <div class="debt-csv-stat">
+            <small class="muted">استلفت (عليّ)</small>
+            <strong class="text-exp">${formatMoney(plan.totals.borrow, currency, hide)}</strong>
+          </div>
+          <div class="debt-csv-stat">
+            <small class="muted">استلمت سداد</small>
+            <strong class="text-inc">${formatMoney(plan.totals.repay_in, currency, hide)}</strong>
+          </div>
+          <div class="debt-csv-stat">
+            <small class="muted">سددت دين</small>
+            <strong class="text-exp">${formatMoney(plan.totals.repay_out, currency, hide)}</strong>
+          </div>
+        </div>
+        ${
+          plan.newContactsCount > 0 || skippedInvalidCount > 0 || plan.missingPersonCount > 0
+            ? `<div class="muted" style="font-size:12px;display:flex;gap:8px;flex-wrap:wrap">
+                ${plan.newContactsCount > 0 ? `<span class="badge badge-info">جهات اتصال جديدة: ${plan.newContactsCount}</span>` : ''}
+                ${skippedInvalidCount > 0 ? `<span class="badge badge-warn">صفوف غير صالحة تم تخطيها: ${skippedInvalidCount}</span>` : ''}
+                ${plan.missingPersonCount > 0 ? `<span class="badge badge-danger">صفوف بدون اسم شخص: ${plan.missingPersonCount} (اختر جهة اتصال أعلاه لربطها)</span>` : ''}
+              </div>`
+            : ''
+        }
+        ${
+          plan.readyRows.length > 0
+            ? `<div style="background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;overflow:hidden">
+                <div style="padding:6px 9px;font-size:12px;font-weight:700;border-bottom:1px solid var(--border)" class="muted">معاينة أول ${Math.min(5, plan.readyRows.length)} عمليات:</div>
+                ${sampleHtml}
+              </div>`
+            : `<div class="empty-state" style="padding:14px">لا توجد عمليات جديدة للاستيراد وفق الخيارات الحالية.</div>`
+        }
+      `;
+      previewEl.classList.remove('hidden');
+      confirmBtn.classList.toggle('hidden', plan.readyRows.length === 0);
+    };
+
+    contactSearch.addEventListener('input', () => {
+      const q = contactSearch.value.trim().toLowerCase();
+      const filtered = q
+        ? contacts.filter((c) =>
+            `${c.name || ''} ${c.familyName || ''} ${c.phone || ''} ${c.relationDesc || ''}`
+              .toLowerCase()
+              .includes(q)
+          )
+        : contacts;
+      linkSelect.innerHTML = buildLinkContactOpts(filtered, linkSelect.value);
+    });
+
+    linkSelect.addEventListener('change', renderPreview);
+    dedupChk.addEventListener('change', renderPreview);
+    archiveChk.addEventListener('change', () => {
+      walletWrap.classList.toggle('hidden', archiveChk.checked);
+    });
+
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const rows = parseDebtCsvText(text);
+        if (rows.length < 2) {
+          showToast('الملف فارغ أو لا يحتوي على صفوف بيانات');
+          return;
+        }
+
+        const headers = rows[0].map((h) => h.trim().toLowerCase());
+        const colIdx = (names) =>
+          headers.findIndex((h) => names.some((n) => h === n.toLowerCase()));
+
+        const idx = {
+          date: colIdx(['التاريخ', 'تاريخ', 'date']),
+          person: colIdx(['الشخص', 'الاسم', 'جهة الاتصال', 'person', 'name', 'contact']),
+          dir: colIdx(['اتجاه الدين', 'الاتجاه', 'النوع', 'direction', 'debtdirection', 'type']),
+          amount: colIdx(['المبلغ', 'القيمة', 'amount']),
+          note: colIdx(['ملاحظات', 'ملاحظة', 'البيان', 'note', 'notes'])
+        };
+
+        if (idx.dir === -1 || idx.amount === -1) {
+          showToast('تأكد من وجود عمودي «اتجاه الدين» و«المبلغ» في ملف CSV');
+          return;
+        }
+
+        const getCell = (r, i) => (i >= 0 && i < r.length ? r[i].trim() : '');
+        parsedRawRows = [];
+        skippedInvalidCount = 0;
+
+        for (let rIdx = 1; rIdx < rows.length; rIdx++) {
+          const r = rows[rIdx];
+          const debtDirection = normalizeDebtCsvDirection(getCell(r, idx.dir));
+          const cleanedAmt = toAsciiDigits(getCell(r, idx.amount)).replace(/[^\d.-]/g, '');
+          const amount = Number(cleanedAmt);
+          if (!debtDirection || !Number.isFinite(amount) || amount <= 0) {
+            skippedInvalidCount++;
+            continue;
+          }
+          const rawDate = getCell(r, idx.date);
+          const date = normalizeDebtCsvDate(rawDate) || todayISO();
+          const personName = getCell(r, idx.person);
+          const note = getCell(r, idx.note);
+
+          parsedRawRows.push({ date, personName, debtDirection, amount, note });
+        }
+
+        fileLoaded = true;
+        renderPreview();
+      } catch (err) {
+        showToast(err.message || 'تعذر قراءة ملف CSV');
+      }
+    });
+
+    confirmBtn.addEventListener('click', async () => {
+      if (!fileLoaded || parsedRawRows.length === 0) return;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'جاري الاستيراد...';
+
+      const forcedContactId = linkSelect.value;
+      const forcedContact = forcedContactId
+        ? contacts.find((c) => c.id === forcedContactId) || null
+        : null;
+      const archiveMode = archiveChk.checked;
+      const skipDups = dedupChk.checked;
+      const chosenWalletId = archiveMode
+        ? null
+        : body.querySelector('#dcsv-wallet')?.value || defaultWalletId || null;
+      const chosenWallet = chosenWalletId
+        ? state.wallets.find((w) => w.id === chosenWalletId) || null
+        : null;
+
+      const workingContacts = [...(state.contacts || [])];
+      const contactsToSave = [];
+      const findContact = (name) => {
+        const key = String(name || '').trim().toLowerCase();
+        return workingContacts.find((c) => String(c.name || '').trim().toLowerCase() === key) || null;
+      };
+
+      const existingKeys = new Set(
+        (state.debts || []).map((d) =>
+          buildDebtDedupKey(
+            d.contactId,
+            d.startDate || '',
+            resolveDebtDirection(d),
+            Number(d.totalAmount) || 0,
+            d.note || ''
+          )
+        )
+      );
+
+      const debtsToSave = [];
+      const txsToSave = [];
+      let skippedDupCount = 0;
+
+      for (const rec of parsedRawRows) {
+        let contactObj = forcedContact;
+        if (!contactObj) {
+          if (!rec.personName) continue;
+          contactObj = findContact(rec.personName);
+          if (!contactObj) {
+            contactObj = {
+              id: uid('cnt'),
+              name: rec.personName,
+              phone: '',
+              note: '',
+              createdAt: new Date().toISOString()
+            };
+            workingContacts.push(contactObj);
+            contactsToSave.push(contactObj);
+          }
+        }
+
+        const key = buildDebtDedupKey(
+          contactObj.id,
+          rec.date,
+          rec.debtDirection,
+          rec.amount,
+          rec.note
+        );
+        if (skipDups && existingKeys.has(key)) {
+          skippedDupCount++;
+          continue;
+        }
+        existingKeys.add(key);
+
+        const debtId = uid('d');
+        const txId = uid('tx');
+
+        debtsToSave.push({
+          id: debtId,
+          contactId: contactObj.id,
+          linkedTxId: txId,
+          debtDirection: rec.debtDirection,
+          type:
+            rec.debtDirection === 'lend' || rec.debtDirection === 'repay_out'
+              ? 'owed_to_me'
+              : 'i_owe',
+          personName: contactObj.name,
+          phone: contactObj.phone || '',
+          totalAmount: rec.amount,
+          paidAmount: 0,
+          currency: chosenWallet?.currency || currency,
+          startDate: rec.date,
+          startTime: '',
+          dueDate: '',
+          note: rec.note,
+          payments: [],
+          status: 'active'
+        });
+
+        txsToSave.push({
+          id: txId,
+          type: 'debt',
+          debtDirection: rec.debtDirection,
+          contactId: contactObj.id,
+          linkedDebtId: debtId,
+          amount: rec.amount,
+          date: rec.date,
+          time: '',
+          walletId: chosenWalletId,
+          toWalletId: null,
+          categoryId: null,
+          note: rec.note,
+          personName: contactObj.name,
+          excludeFromBalance: archiveMode,
+          excludeFromStats: archiveMode,
+          receiptImage: '',
+          createdAt: new Date().toISOString()
+        });
+      }
+
+      if (contactsToSave.length > 0) await db.putMany('contacts', contactsToSave);
+      if (debtsToSave.length > 0) await db.putMany('debts', debtsToSave);
+      if (txsToSave.length > 0) await db.putMany('transactions', txsToSave);
+
+      closeModal();
+      showToast(
+        `تم استيراد ${debtsToSave.length} عملية دين بنجاح${skippedDupCount ? ` (وتخطي ${skippedDupCount} مكرر)` : ''} 📥`
+      );
+      await refresh();
     });
   });
 }
