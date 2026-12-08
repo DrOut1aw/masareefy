@@ -1,7 +1,7 @@
 {
   "name": "مصاريفي — إدارة المصاريف والميزانية",
   "short_name": "مصاريفي",
-  "description": "تطبيق عربي متكامل لإدارة المصاريف، المحافظ، الميزانية، الديون، أهداف الادخار، والتحليل المالي الذكي بدون إنترنت.",
+  "description": "تطبيق عربي متكامل لإدارة المصاريف، المحافظ، الميزانية، الديون، أهداف الادخار، الاشتراكات، والتحليل المالي الذكي بدون إنترنت.",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "portrait-primary",
@@ -26,6 +26,47 @@
       "src": "./icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "مصروف جديد",
+      "short_name": "مصروف",
+      "description": "تسجيل مصروف جديد بسرعة",
+      "url": "./index.html?action=expense",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "دخل جديد",
+      "short_name": "دخل",
+      "description": "تسجيل دخل جديد بسرعة",
+      "url": "./index.html?action=income",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "دين / سلفة",
+      "short_name": "دين / سلفة",
+      "description": "تسجيل دين أو سلفة بسرعة",
+      "url": "./index.html?action=debt",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }
